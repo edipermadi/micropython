@@ -169,6 +169,23 @@ static esp_err_t tab5_power_init(i2c_master_bus_handle_t bus) {
     vTaskDelay(pdMS_TO_TICKS(10));
     gpio_set_direction(TAB5_TOUCH_INT_GPIO, GPIO_MODE_INPUT);
     vTaskDelay(pdMS_TO_TICKS(100)); // panel and touch boot
+
+    // A GT911 released like that answers on I2C but comes up without its
+    // configuration (all zero) and never scans. Reset it again with the
+    // datasheet's timing: INT high through the reset edge (address 0x14),
+    // then INT driven low for 50 ms before it becomes the interrupt output.
+    if (i2c_master_probe(bus, 0x14, 20) == ESP_OK) {
+        gpio_set_direction(TAB5_TOUCH_INT_GPIO, GPIO_MODE_OUTPUT);
+        gpio_set_level(TAB5_TOUCH_INT_GPIO, 1);
+        r |= pi4io_wr(e1, PI4IO_REG_OUT, 0x44); // TP_RST low
+        vTaskDelay(pdMS_TO_TICKS(10));
+        r |= pi4io_wr(e1, PI4IO_REG_OUT, 0x64); // TP_RST high
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(TAB5_TOUCH_INT_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(55));
+        gpio_set_direction(TAB5_TOUCH_INT_GPIO, GPIO_MODE_INPUT);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "I/O expander setup failed");
         r = ESP_FAIL;
