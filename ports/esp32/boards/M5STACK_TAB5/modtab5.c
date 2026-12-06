@@ -232,6 +232,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_blank_after), MP_ROM_PTR(&tab5_blank_after_obj) },
     { MP_ROM_QSTR(MP_QSTR_status), MP_ROM_PTR(&tab5_status_obj) },
     { MP_ROM_QSTR(MP_QSTR_brightness), MP_ROM_PTR(&tab5_brightness_obj) },
+    { MP_ROM_QSTR(MP_QSTR_touch), MP_ROM_PTR(&tab5_touch_obj) },
     { MP_ROM_QSTR(MP_QSTR_battery), MP_ROM_PTR(&tab5_battery_obj) },
     { MP_ROM_QSTR(MP_QSTR_panel), MP_ROM_PTR(&tab5_panel_obj) },
     { MP_ROM_QSTR(MP_QSTR_poweroff), MP_ROM_PTR(&tab5_poweroff_obj) },

@@ -91,6 +91,9 @@ void tab5_status_key_pressed(void);
 void tab5_brightness_key_pressed(int step);
 void tab5_volume_key_pressed(int step);
 extern const struct _mp_obj_fun_builtin_var_t tab5_brightness_obj;
+
+// tab5_touch.c: tab5.touch().
+extern const struct _mp_obj_fun_builtin_fixed_t tab5_touch_obj;
 extern const struct _mp_obj_fun_builtin_fixed_t tab5_battery_obj;
 extern const struct _mp_obj_fun_builtin_fixed_t tab5_status_obj;
 
