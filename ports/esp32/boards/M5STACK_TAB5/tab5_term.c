@@ -27,8 +27,9 @@
 // On-screen terminal for the M5Stack Tab5.
 //
 // REPL output is parsed (a VT100 subset: the cursor movement and erase
-// sequences that MicroPython's readline emits, plus SGR colours) into a grid of
-// character cells. Writers only touch the grid, which is cheap; a low priority
+// sequences that MicroPython's readline emits, SGR colours and attributes,
+// UTF-8 and the DEC line drawing character set) into a grid of character
+// cells. Writers only touch the grid, which is cheap; a low priority
 // task compares the grid against what is on screen and redraws the cells that
 // changed straight into the DPI frame buffer, then writes the cache back so the
 // DSI DMA sees it. Scrolling therefore costs one memmove of the grid, and a burst
@@ -65,15 +66,32 @@
 #define DEFAULT_FG      (7)
 #define DEFAULT_BG      (0)
 
-// A cell is 32 bits: character (bits 0-6), bold (7), foreground colour index
-// (8-15), background colour index (16-23), underline (24).
+// A cell is 32 bits: glyph index (bits 0-8), bold (9), italic (10),
+// underline (11), dim (12), foreground colour index (16-23), background colour
+// index (24-31). Glyph indices 0..94 are ASCII from the space, in the face
+// picked by bold/italic; the extra glyphs of tab5_font.h follow.
 typedef uint32_t cell_t;
-#define CELL_BOLD       (1u << 7)
-#define CELL_UNDERLINE  (1u << 24)
-#define CELL_FG(c)      (((c) >> 8) & 0xff)
-#define CELL_BG(c)      (((c) >> 16) & 0xff)
-#define CELL_COLOURS(fg, bg) (((cell_t)(fg) << 8) | ((cell_t)(bg) << 16))
-#define CELL_DIRTY      (0xffffffffu) // never a valid cell, forces a redraw
+#define CELL_GLYPH(c)   ((c) & 0x1ff)
+#define CELL_BOLD       (1u << 9)
+#define CELL_ITALIC     (1u << 10)
+#define CELL_UNDERLINE  (1u << 11)
+#define CELL_DIM        (1u << 12)
+#define CELL_FG(c)      (((c) >> 16) & 0xff)
+#define CELL_BG(c)      (((c) >> 24) & 0xff)
+#define CELL_COLOURS(fg, bg) (((cell_t)(fg) << 16) | ((cell_t)(bg) << 24))
+#define CELL_DIRTY      (0xffffffffu) // never a valid cell (bits 13-15 set)
+
+#define GLYPH_SPACE     (0)
+#define GLYPH_UNKNOWN   ('?' - FONT_ASCII_FIRST)
+
+// DEC special graphics (selected with ESC ( 0), characters 0x5f..0x7e.
+static const uint16_t dec_graphics[32] = {
+    0x00a0, // _ blank
+    0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0x00b0, 0x00b1, // ` a b c d e f g
+    0x2424, 0x240b, 0x2518, 0x2510, 0x250c, 0x2514, 0x253c, 0x23ba, // h i j k l m n o
+    0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c, // p q r s t u v w
+    0x2502, 0x2264, 0x2265, 0x03c0, 0x2260, 0x00a3, 0x00b7,         // x y z { | } ~
+};
 
 // Enough for several SGR attributes in one sequence, eg 1;4;38;2;r;g;b;48;5;n.
 #define CSI_MAX_PARAMS  (16)
@@ -128,6 +146,7 @@ typedef enum {
     ST_NORMAL,
     ST_ESC,
     ST_CSI,
+    ST_CHARSET, // after ESC ( or ESC )
 } parse_state_t;
 
 static struct {
@@ -144,8 +163,13 @@ static struct {
     int cx, cy;          // cursor; cx == cols means a wrap is pending
     int saved_cx, saved_cy;
     uint8_t fg, bg;
-    bool bold, underline, reverse;
+    bool bold, italic, underline, dim, reverse;
     bool cursor_visible;
+    bool dec_graphics[2]; // G0 and G1 hold the DEC line drawing set
+    int shift_out;        // 1 after SO selects G1, 0 after SI
+    int charset_slot;     // G0 or G1, being designated by ESC ( or ESC )
+    uint32_t utf8_cp;     // UTF-8 sequence being decoded
+    int utf8_left;        // continuation bytes still expected
     parse_state_t state;
     int params[CSI_MAX_PARAMS];
     int nparams;
@@ -162,15 +186,21 @@ static cell_t cur_attr(void) {
     if (term.bold) {
         a |= CELL_BOLD;
     }
+    if (term.italic) {
+        a |= CELL_ITALIC;
+    }
     if (term.underline) {
         a |= CELL_UNDERLINE;
+    }
+    if (term.dim) {
+        a |= CELL_DIM;
     }
     return a;
 }
 
 static void fill_cells(int from, int to) {
     // Erased cells take the current background colour, as on a VT100.
-    cell_t blank = ' ' | CELL_COLOURS(DEFAULT_FG, term.reverse ? term.fg : term.bg);
+    cell_t blank = GLYPH_SPACE | CELL_COLOURS(DEFAULT_FG, term.reverse ? term.fg : term.bg);
     for (int i = from; i < to; i++) {
         term.cells[i] = blank;
     }
@@ -189,13 +219,40 @@ static void line_feed(void) {
     }
 }
 
-static void put_char(uint8_t c) {
+static void put_glyph(uint16_t glyph) {
     if (term.cx >= term.cols) {
         term.cx = 0;
         line_feed();
     }
-    term.cells[term.cy * term.cols + term.cx] = (c & 0x7f) | cur_attr();
+    term.cells[term.cy * term.cols + term.cx] = glyph | cur_attr();
     term.cx++;
+}
+
+// Glyph index for a Unicode code point; characters the font lacks show as '?'.
+static uint16_t glyph_for_cp(uint32_t cp) {
+    if (cp >= FONT_ASCII_FIRST && cp < FONT_ASCII_FIRST + FONT_ASCII_COUNT) {
+        return cp - FONT_ASCII_FIRST;
+    }
+    int lo = 0, hi = FONT_EXTRA_COUNT - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (font_extra_cp[mid] == cp) {
+            return FONT_ASCII_COUNT + mid;
+        } else if (font_extra_cp[mid] < cp) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return GLYPH_UNKNOWN;
+}
+
+// Glyph index for a printable ASCII byte, through the active character set.
+static uint16_t glyph_for_char(uint8_t c) {
+    if (term.dec_graphics[term.shift_out] && c >= 0x5f) {
+        return glyph_for_cp(dec_graphics[c - 0x5f]);
+    }
+    return c - FONT_ASCII_FIRST;
 }
 
 static void clamp_cursor(void) {
@@ -218,7 +275,10 @@ static void reset_state(void) {
     term.saved_cx = term.saved_cy = 0;
     term.fg = DEFAULT_FG;
     term.bg = DEFAULT_BG;
-    term.bold = term.underline = term.reverse = false;
+    term.bold = term.italic = term.underline = term.dim = term.reverse = false;
+    term.dec_graphics[0] = term.dec_graphics[1] = false;
+    term.shift_out = 0;
+    term.utf8_left = 0;
     term.state = ST_NORMAL;
     fill_cells(0, term.cols * term.rows);
 }
@@ -242,11 +302,17 @@ static void sgr(void) {
         if (p == 0) {
             term.fg = DEFAULT_FG;
             term.bg = DEFAULT_BG;
-            term.bold = term.underline = term.reverse = false;
+            term.bold = term.italic = term.underline = term.dim = term.reverse = false;
         } else if (p == 1) {
             term.bold = true;
+        } else if (p == 2) {
+            term.dim = true;
         } else if (p == 22) {
-            term.bold = false;
+            term.bold = term.dim = false;
+        } else if (p == 3) {
+            term.italic = true;
+        } else if (p == 23) {
+            term.italic = false;
         } else if (p == 4 || p == 21) {
             // 21 is double underline; drawn as a single one.
             term.underline = true;
@@ -370,10 +436,26 @@ static void csi_dispatch(uint8_t c) {
 }
 
 static void feed(uint8_t c) {
+    if (term.utf8_left > 0) {
+        if ((c & 0xc0) == 0x80) {
+            term.utf8_cp = (term.utf8_cp << 6) | (c & 0x3f);
+            if (--term.utf8_left == 0) {
+                put_glyph(glyph_for_cp(term.utf8_cp));
+            }
+            return;
+        }
+        // Truncated sequence; then handle this byte as usual.
+        term.utf8_left = 0;
+        put_glyph(GLYPH_UNKNOWN);
+    }
     switch (term.state) {
         case ST_NORMAL:
             if (c >= 0x20 && c < 0x7f) {
-                put_char(c);
+                put_glyph(glyph_for_char(c));
+            } else if (c == 0x0e) {
+                term.shift_out = 1;
+            } else if (c == 0x0f) {
+                term.shift_out = 0;
             } else if (c == '\r') {
                 term.cx = 0;
             } else if (c == '\n') {
@@ -392,11 +474,15 @@ static void feed(uint8_t c) {
                 }
             } else if (c == 0x1b) {
                 term.state = ST_ESC;
-            } else if (c >= 0xc0) {
-                // Start of a multi-byte UTF-8 sequence: the font has ASCII only.
-                put_char('?');
+            } else if (c >= 0xc2 && c <= 0xf4) {
+                // Start of a multi-byte UTF-8 sequence.
+                term.utf8_left = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1;
+                term.utf8_cp = c & (0x3f >> term.utf8_left);
+            } else if (c >= 0x80) {
+                // Stray continuation byte, or not UTF-8 at all.
+                put_glyph(GLYPH_UNKNOWN);
             }
-            // Other control characters and UTF-8 continuation bytes are dropped.
+            // Other control characters are ignored.
             break;
         case ST_ESC:
             term.state = ST_NORMAL;
@@ -413,7 +499,15 @@ static void feed(uint8_t c) {
                 term.cy = term.saved_cy;
             } else if (c == 'c') {
                 reset_state();
+            } else if (c == '(' || c == ')') {
+                term.charset_slot = c == ')';
+                term.state = ST_CHARSET;
             }
+            break;
+        case ST_CHARSET:
+            // '0' is DEC special graphics; anything else ('B' etc) is ASCII.
+            term.dec_graphics[term.charset_slot] = c == '0';
+            term.state = ST_NORMAL;
             break;
         case ST_CSI:
             if (c >= '0' && c <= '9') {
@@ -473,18 +567,28 @@ static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi)
             dy = 1;
             break;
     }
-    bool bold = cell & CELL_BOLD;
     bool underline = cell & CELL_UNDERLINE;
-    uint8_t ch = cell & 0x7f;
-    if (ch < FONT_FIRST || ch > FONT_LAST) {
-        ch = '?';
+    unsigned g = CELL_GLYPH(cell);
+    const uint8_t *glyph;
+    if (g < FONT_ASCII_COUNT) {
+        int face = ((cell & CELL_BOLD) ? 1 : 0) | ((cell & CELL_ITALIC) ? 2 : 0);
+        glyph = font_ascii[face][g];
+    } else if (g - FONT_ASCII_COUNT < FONT_EXTRA_COUNT) {
+        glyph = font_extra[g - FONT_ASCII_COUNT];
+    } else {
+        glyph = font_ascii[0][GLYPH_UNKNOWN];
     }
-    const uint8_t *glyph = (bold ? font_bold : font_regular)[ch - FONT_FIRST];
 
     // Blend the foreground over the background for each of the 16 coverage
     // levels, per RGB565 channel.
     uint16_t fg = palette[CELL_FG(cell)];
     uint16_t bg = palette[CELL_BG(cell)];
+    if (cell & CELL_DIM) {
+        // Dim (faint): the foreground half way to the background.
+        fg = (uint16_t)((((fg >> 11) + (bg >> 11)) / 2 << 11)
+            | ((((fg >> 5) & 0x3f) + ((bg >> 5) & 0x3f)) / 2 << 5)
+            | (((fg & 0x1f) + (bg & 0x1f)) / 2));
+    }
     uint16_t lut[16];
     int fr = fg >> 11, fgn = (fg >> 5) & 0x3f, fb_ = fg & 0x1f;
     int br = bg >> 11, bgn = (bg >> 5) & 0x3f, bb = bg & 0x1f;
