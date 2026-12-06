@@ -41,7 +41,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_task.h"
-#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -665,17 +664,13 @@ static void render_task(void *arg) {
     }
 }
 
-// Blanking: the backlight goes off and the frame buffer black (in case the
-// backlight is driven by machine.PWM, which gpio_set_level can't override).
-// The backlight's level is restored on wake, so it stays off if Python had
-// switched it off. The caller holds term.lock.
+// Blanking: the backlight goes off and the frame buffer black (in case
+// Python took over the backlight pin). The caller holds term.lock.
 static TickType_t last_activity;
-static int backlight_level;
 
 static void blank(void) {
     term.blanked = true;
-    backlight_level = gpio_get_level(TAB5_LCD_BACKLIGHT_GPIO);
-    gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 0);
+    tab5_backlight_enable(false);
     memset(term.fb, 0, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t));
     esp_cache_msync(term.fb, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t),
         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
@@ -714,7 +709,7 @@ static void render_pass(void) {
         || (term.generation == drawn_generation && !blink_changed && !term.force_redraw)) {
         xSemaphoreGive(term.lock);
         if (waking) {
-            gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, backlight_level);
+            tab5_backlight_enable(true);
         }
         return;
     }
@@ -771,7 +766,7 @@ static void render_pass(void) {
             ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     }
     if (waking) {
-        gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, backlight_level);
+        tab5_backlight_enable(true);
     }
 }
 
@@ -822,6 +817,22 @@ void tab5_term_clear(void) {
     }
     xSemaphoreTake(term.lock, portMAX_DELAY);
     reset_state();
+    term.generation++;
+    xSemaphoreGive(term.lock);
+}
+
+// Ctrl+L: clear the screen but keep the cursor's line, moved to the top, so
+// that the REPL prompt and what has been typed so far stay.
+void tab5_term_clear_keep_line(void) {
+    if (term.lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    if (term.cy > 0) {
+        memcpy(term.cells, term.cells + term.cy * term.cols, term.cols * sizeof(cell_t));
+        term.cy = 0;
+    }
+    fill_cells(term.cols, term.cols * term.rows);
     term.generation++;
     xSemaphoreGive(term.lock);
 }

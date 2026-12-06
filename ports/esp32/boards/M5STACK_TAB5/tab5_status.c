@@ -25,13 +25,15 @@
  */
 
 // Status bar for the Tab5 terminal: battery, microSD card and Wi-Fi, shown
-// over the top row for a few seconds by Ctrl+Alt+S or tab5.status().
+// over the top row for a few seconds by Ctrl+Alt+S or tab5.status(). Also
+// the brightness and volume keys, which show their level in the same bar.
 //
 // The information is gathered in the MicroPython task (the key press
 // schedules a callback), because the battery monitor is on the system I2C
 // bus that Python code shares through machine.I2C(1), and the SD card check
 // goes through machine.SDCard.
 
+#include <stdio.h>
 #include "py/runtime.h"
 #include "py/mphal.h"
 #include "extmod/vfs.h"
@@ -216,6 +218,62 @@ static MP_DEFINE_CONST_FUN_OBJ_1(tab5_status_cb_obj, tab5_status_cb);
 
 void tab5_status_key_pressed(void) {
     mp_sched_schedule(MP_OBJ_FROM_PTR(&tab5_status_cb_obj), mp_const_none);
+    mp_hal_wake_main_task();
+}
+
+// ---------------------------------------------------------------------------
+// Brightness and volume keys. Each press shows the new level in the bar.
+
+#define LEVEL_MS        (2000)
+#define LEVEL_STEP      (10)
+#define BRIGHTNESS_MIN  (10)    // the keys never switch the backlight off
+
+static void show_level(const char *name, int percent) {
+    char text[64];
+    int len = snprintf(text, sizeof(text), "%s ", name);
+    for (int i = 0; i < 10; i++) {
+        // Full block, or light shade for the rest.
+        len += snprintf(text + len, sizeof(text) - len, "%s", i < (percent + 5) / 10 ? "\u2588" : "\u2591");
+    }
+    snprintf(text + len, sizeof(text) - len, " %d%%", percent);
+    tab5_term_show_status(text, LEVEL_MS);
+}
+
+// Called from the keyboard task; the backlight doesn't need the MicroPython
+// task.
+void tab5_brightness_key_pressed(int step) {
+    int p = tab5_backlight_get();
+    p = (p + LEVEL_STEP / 2) / LEVEL_STEP * LEVEL_STEP + step * LEVEL_STEP;
+    p = p < BRIGHTNESS_MIN ? BRIGHTNESS_MIN : p > 100 ? 100 : p;
+    tab5_backlight_set(p);
+    show_level("Brightness", p);
+}
+
+// tab5.brightness([percent]): get, or set the backlight, 0 (off) .. 100.
+static mp_obj_t tab5_brightness(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return MP_OBJ_NEW_SMALL_INT(tab5_backlight_get());
+    }
+    tab5_backlight_set(mp_obj_get_int(args[0]));
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_brightness_obj, 0, 1, tab5_brightness);
+
+// The volume belongs to tab5audio (frozen Python), so it is changed from the
+// MicroPython task.
+static mp_obj_t tab5_volume_cb(mp_obj_t step_in) {
+    mp_obj_t vol = import_attr(MP_QSTR_tab5audio, MP_QSTR_volume);
+    int v = mp_obj_get_int(mp_call_function_0(vol));
+    v = (v + LEVEL_STEP / 2) / LEVEL_STEP * LEVEL_STEP + mp_obj_get_int(step_in) * LEVEL_STEP;
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    mp_call_function_1(vol, MP_OBJ_NEW_SMALL_INT(v));
+    show_level(v ? "Volume" : "Volume (muted)", v);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(tab5_volume_cb_obj, tab5_volume_cb);
+
+void tab5_volume_key_pressed(int step) {
+    mp_sched_schedule(MP_OBJ_FROM_PTR(&tab5_volume_cb_obj), MP_OBJ_NEW_SMALL_INT(step));
     mp_hal_wake_main_task();
 }
 

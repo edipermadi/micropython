@@ -242,6 +242,7 @@ if(IDF_TARGET STREQUAL "esp32p4")
         esp_driver_cam
         esp_driver_isp
         esp_driver_jpeg
+        esp_driver_mcpwm
         esp_driver_ppa
         esp_lcd)
 endif()

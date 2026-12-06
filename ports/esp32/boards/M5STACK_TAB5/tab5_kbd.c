@@ -173,6 +173,31 @@ static void handle_event(const uint8_t *buf, size_t len) {
         tab5_status_key_pressed();
         return;
     }
+    if ((mod & MOD_CTRL) && (mod & MOD_ALT)) {
+        // Ctrl+Alt+Up/Down: brightness. Ctrl+Alt+-/+ (or =): volume.
+        int bright = 0, vol = 0;
+        if (n == 1) {
+            vol = (chars[0] == '-' || chars[0] == '_') ? -1 : (chars[0] == '+' || chars[0] == '=') ? 1 : 0;
+        } else {
+            const char *seq = lookup_name(chars, n);
+            bright = seq == NULL ? 0 : !strcmp(seq, "\x1b[A") ? 1 : !strcmp(seq, "\x1b[B") ? -1 : 0;
+        }
+        if (bright || vol) {
+            tab5_term_wake();
+            if (bright) {
+                tab5_brightness_key_pressed(bright);
+            } else {
+                tab5_volume_key_pressed(vol);
+            }
+            return;
+        }
+    }
+    if (mod & MOD_CTRL && !(mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 'l') {
+        // Ctrl+L clears the screen (the REPL ignores it anyway).
+        tab5_term_wake();
+        tab5_term_clear_keep_line();
+        return;
+    }
     if (tab5_term_wake()) {
         // The key that wakes up a blank screen isn't typed.
         return;

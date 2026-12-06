@@ -31,7 +31,6 @@
 #include "py/mperrno.h"
 #include "py/mphal.h"
 #include "tab5_board.h"
-#include "driver/gpio.h"
 #include "esp_sleep.h"
 
 #if MICROPY_HW_TAB5_TERM
@@ -147,7 +146,7 @@ static mp_obj_t tab5_poweroff(void) {
     mp_obj_t i2c = mp_call_function_1(mp_load_attr(machine, MP_QSTR_I2C), MP_OBJ_NEW_SMALL_INT(1));
 
     // Backlight off first, so the screen goes dark straight away.
-    gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 0);
+    tab5_backlight_enable(false);
 
     // Keyboard LEDs off (no-op without a keyboard), then the accessory rails.
     tab5_kbd_set_leds(0, 0, 0, 0, 0, 0);
@@ -232,6 +231,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_size), MP_ROM_PTR(&tab5_size_obj) },
     { MP_ROM_QSTR(MP_QSTR_blank_after), MP_ROM_PTR(&tab5_blank_after_obj) },
     { MP_ROM_QSTR(MP_QSTR_status), MP_ROM_PTR(&tab5_status_obj) },
+    { MP_ROM_QSTR(MP_QSTR_brightness), MP_ROM_PTR(&tab5_brightness_obj) },
     { MP_ROM_QSTR(MP_QSTR_battery), MP_ROM_PTR(&tab5_battery_obj) },
     { MP_ROM_QSTR(MP_QSTR_panel), MP_ROM_PTR(&tab5_panel_obj) },
     { MP_ROM_QSTR(MP_QSTR_poweroff), MP_ROM_PTR(&tab5_poweroff_obj) },

@@ -49,6 +49,7 @@
 #include "tab5_board.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "driver/mcpwm_prelude.h"
 #include "esp_check.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_commands.h"
@@ -359,6 +360,8 @@ static esp_err_t start_panel(uint16_t **fb) {
     return ESP_OK;
 }
 
+static void backlight_init(void);
+
 esp_err_t tab5_display_init(uint16_t **fb) {
     // The system I2C bus is only needed during bring-up.
     i2c_master_bus_handle_t bus = NULL;
@@ -381,13 +384,92 @@ esp_err_t tab5_display_init(uint16_t **fb) {
     ESP_RETURN_ON_ERROR(start_panel(fb), TAG, "panel start failed");
     ESP_LOGI(TAG, "%s panel running", tab5_display_panel_name());
 
-    // Backlight fully on. It can be dimmed later with machine.PWM(Pin(22)).
-    gpio_config_t bl = {
-        .pin_bit_mask = 1ULL << TAB5_LCD_BACKLIGHT_GPIO,
-        // Input too, so that the screen blanker can read the level back.
-        .mode = GPIO_MODE_INPUT_OUTPUT,
-    };
-    gpio_config(&bl);
-    gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 1);
+    backlight_init();
     return ESP_OK;
+}
+
+// ---------------------------------------------------------------------------
+// Backlight brightness: PWM on GPIO22 from MCPWM, which machine.PWM (LEDC)
+// doesn't use, so the two can't take each other's channels.
+
+#define BL_RESOLUTION_HZ    (10000000)
+#define BL_FREQ_HZ          (5000)  // as M5Stack's Tab5 BSP
+#define BL_PERIOD           (BL_RESOLUTION_HZ / BL_FREQ_HZ)
+
+static mcpwm_cmpr_handle_t bl_cmpr;
+static mcpwm_gen_handle_t bl_gen;
+static int bl_percent = 100;
+static bool bl_enabled = true;
+
+static void backlight_apply(void) {
+    int p = bl_enabled ? bl_percent : 0;
+    if (bl_gen == NULL) {
+        gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, p > 0);
+        return;
+    }
+    // Squared, so that the steps look even to the eye.
+    uint32_t duty = (uint32_t)BL_PERIOD * p * p / 10000;
+    if (p == 0) {
+        mcpwm_generator_set_force_level(bl_gen, 0, true);
+    } else if (duty >= BL_PERIOD) {
+        mcpwm_generator_set_force_level(bl_gen, 1, true);
+    } else {
+        mcpwm_comparator_set_compare_value(bl_cmpr, duty < 1 ? 1 : duty);
+        mcpwm_generator_set_force_level(bl_gen, -1, true);
+    }
+}
+
+static esp_err_t backlight_pwm_init(void) {
+    mcpwm_timer_handle_t timer;
+    mcpwm_timer_config_t tcfg = {
+        .group_id = 0,
+        .clk_src = MCPWM_TIMER_CLK_SRC_DEFAULT,
+        .resolution_hz = BL_RESOLUTION_HZ,
+        .count_mode = MCPWM_TIMER_COUNT_MODE_UP,
+        .period_ticks = BL_PERIOD,
+    };
+    ESP_RETURN_ON_ERROR(mcpwm_new_timer(&tcfg, &timer), TAG, "timer");
+    mcpwm_oper_handle_t oper;
+    mcpwm_operator_config_t ocfg = { .group_id = 0 };
+    ESP_RETURN_ON_ERROR(mcpwm_new_operator(&ocfg, &oper), TAG, "operator");
+    ESP_RETURN_ON_ERROR(mcpwm_operator_connect_timer(oper, timer), TAG, "connect");
+    mcpwm_comparator_config_t ccfg = { .flags.update_cmp_on_tez = true };
+    ESP_RETURN_ON_ERROR(mcpwm_new_comparator(oper, &ccfg, &bl_cmpr), TAG, "comparator");
+    mcpwm_generator_config_t gcfg = { .gen_gpio_num = TAB5_LCD_BACKLIGHT_GPIO };
+    ESP_RETURN_ON_ERROR(mcpwm_new_generator(oper, &gcfg, &bl_gen), TAG, "generator");
+    // High from the start of each period until the compare value.
+    ESP_RETURN_ON_ERROR(mcpwm_generator_set_action_on_timer_event(bl_gen,
+        MCPWM_GEN_TIMER_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, MCPWM_TIMER_EVENT_EMPTY, MCPWM_GEN_ACTION_HIGH)), TAG, "action");
+    ESP_RETURN_ON_ERROR(mcpwm_generator_set_action_on_compare_event(bl_gen,
+        MCPWM_GEN_COMPARE_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, bl_cmpr, MCPWM_GEN_ACTION_LOW)), TAG, "action");
+    ESP_RETURN_ON_ERROR(mcpwm_timer_enable(timer), TAG, "enable");
+    ESP_RETURN_ON_ERROR(mcpwm_timer_start_stop(timer, MCPWM_TIMER_START_NO_STOP), TAG, "start");
+    return ESP_OK;
+}
+
+static void backlight_init(void) {
+    if (backlight_pwm_init() != ESP_OK) {
+        // Just on and off, then.
+        bl_gen = NULL;
+        gpio_config_t bl = {
+            .pin_bit_mask = 1ULL << TAB5_LCD_BACKLIGHT_GPIO,
+            .mode = GPIO_MODE_OUTPUT,
+        };
+        gpio_config(&bl);
+    }
+    backlight_apply();
+}
+
+void tab5_backlight_set(int percent) {
+    bl_percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    backlight_apply();
+}
+
+int tab5_backlight_get(void) {
+    return bl_percent;
+}
+
+void tab5_backlight_enable(bool on) {
+    bl_enabled = on;
+    backlight_apply();
 }

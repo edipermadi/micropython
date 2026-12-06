@@ -29,6 +29,7 @@ tab5.term(False)       # stop mirroring the REPL to the display
 tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
 tab5.status()          # show the status bar (as Ctrl+Alt+S); returns its text
 tab5.battery()         # (percent, volts, mA), mA > 0 while charging
+tab5.brightness(60)    # backlight, 0 (off) .. 100
 tab5.panel()           # 'ILI9881C', 'ST7123' or 'ST7121'
 tab5.keyboard()        # keyboard firmware version, or None if not attached
 tab5.keyboard_leds((0, 0, 32), (32, 0, 0))   # the keyboard's two RGB LEDs
@@ -52,12 +53,17 @@ or a program is running.
 To sleep and wake up again after a time, use `machine.deepsleep(ms)`; the
 board restarts from the beginning when it wakes.
 
-The backlight (GPIO22) is switched fully on at start-up. To dim it:
+Keys on the keyboard, besides the ones the REPL uses:
 
-```python
-from machine import Pin, PWM
-bl = PWM(Pin(22), freq=5000, duty_u16=20000)
-```
+- Ctrl+L: clear the screen, keeping the line being typed (moved to the top).
+- Ctrl+Alt+S: the status bar (see above).
+- Ctrl+Alt+Up / Ctrl+Alt+Down: screen brightness, in steps of 10%.
+- Ctrl+Alt+- / Ctrl+Alt++ (or =): speaker and headphone volume (`tab5audio`),
+  in steps of 10%; 0% mutes.
+
+Both show the new level at the top of the screen for two seconds. The
+backlight (GPIO22) is driven by MCPWM, so `machine.PWM` channels stay free;
+set it from Python with `tab5.brightness(percent)` rather than through the pin.
 
 Audio (the `tab5audio` module, frozen Python): the ES8388 codec drives the
 speaker and the headphone jack, and the ES7210 records from the two
@@ -113,6 +119,11 @@ Pins and buses used by the firmware:
   and ES7210 at 0x40 on the system I2C bus.
 - Camera: MIPI-CSI (1 lane), 24MHz clock out on GPIO36, SC202CS at 0x36 on
   the system I2C bus.
+
+Flash layout: a 4MiB app partition, and the remaining 12MiB as the filesystem.
+Earlier builds of this firmware had a 2MiB app partition, so when coming from
+one of them, copy your files off, erase the flash (`esptool erase-flash`) and
+flash this build. Otherwise the filesystem won't be found where it was.
 
 This build is for ESP32-P4 revision v1.x chips, as fitted to the Tab5 it was
 developed on. `esptool chip-id` shows the revision of yours.

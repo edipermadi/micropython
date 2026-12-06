@@ -58,11 +58,16 @@ void tab5_board_startup(void);
 // stream and returns its RGB565 frame buffer (TAB5_LCD_H_RES x TAB5_LCD_V_RES).
 esp_err_t tab5_display_init(uint16_t **fb);
 const char *tab5_display_panel_name(void);
+// Backlight brightness 0..100 %, and on/off (for blanking) on top of that.
+void tab5_backlight_set(int percent);
+int tab5_backlight_get(void);
+void tab5_backlight_enable(bool on);
 
 // On-screen VT100-subset terminal drawn into the frame buffer.
 esp_err_t tab5_term_init(uint16_t *fb);
 void tab5_term_tx_strn(const char *str, size_t len);
 void tab5_term_clear(void);
+void tab5_term_clear_keep_line(void);
 void tab5_term_set_enabled(bool enabled);
 // Rotation 0..3 in steps of 90 degrees; clears the screen.
 void tab5_term_set_rotation(int rotation);
@@ -82,6 +87,10 @@ void tab5_term_show_status(const char *text, uint32_t ms);
 // tab5_status.c: battery, SD card and Wi-Fi in the status bar. The keyboard
 // task calls tab5_status_key_pressed() for Ctrl+Alt+S.
 void tab5_status_key_pressed(void);
+// Ctrl+Alt+Up/Down and Ctrl+Alt+-/+: brightness and volume in steps.
+void tab5_brightness_key_pressed(int step);
+void tab5_volume_key_pressed(int step);
+extern const struct _mp_obj_fun_builtin_var_t tab5_brightness_obj;
 extern const struct _mp_obj_fun_builtin_fixed_t tab5_battery_obj;
 extern const struct _mp_obj_fun_builtin_fixed_t tab5_status_obj;
 
