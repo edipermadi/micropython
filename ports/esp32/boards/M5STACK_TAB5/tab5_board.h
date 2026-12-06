@@ -42,6 +42,7 @@
 
 #define TAB5_LCD_BACKLIGHT_GPIO (22)
 #define TAB5_TOUCH_INT_GPIO     (23)
+#define TAB5_BOOT_BUTTON_GPIO   (35)    // active low
 
 // Tab5 Keyboard (A164) on Ext.Port1. It is driven by the LP I2C controller so
 // that both HP I2C controllers stay free for machine.I2C.
@@ -67,6 +68,9 @@ void tab5_term_set_enabled(bool enabled);
 void tab5_term_set_rotation(int rotation);
 int tab5_term_get_rotation(void);
 void tab5_term_get_size(int *cols, int *rows);
+
+// Called from the keyboard task when the BOOT button is pressed.
+void tab5_boot_button_pressed(void);
 
 // Keyboard poller: feeds key presses into the REPL's stdin.
 esp_err_t tab5_kbd_init(void);

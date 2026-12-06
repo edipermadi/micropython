@@ -35,7 +35,8 @@
 // immediately, even while Python code is running.
 //
 // A task polls the INT line and drains the queue when it is asserted. If the
-// keyboard is unplugged it is looked for again once a second.
+// keyboard is unplugged it is looked for again once a second. The same task
+// watches the BOOT button, which powers the Tab5 off.
 
 #include <string.h>
 #include "py/mphal.h"
@@ -70,6 +71,7 @@
 #define POLL_MS             (10)
 #define IDLE_DRAIN_MS       (200) // drain without INT now and then, in case an edge is missed
 #define PROBE_MS            (1000)
+#define BUTTON_MS           (50)  // debounce for the BOOT button
 
 static const char *TAG = "tab5_kbd";
 
@@ -253,21 +255,36 @@ static bool configure(void) {
     return true;
 }
 
+// Called every POLL_MS: a press of the BOOT button held for BUTTON_MS powers
+// the Tab5 off. It fires once per press.
+static void poll_boot_button(void) {
+    static int low_ticks;
+    if (gpio_get_level(TAB5_BOOT_BUTTON_GPIO) != 0) {
+        low_ticks = 0;
+    } else if (++low_ticks == BUTTON_MS / POLL_MS) {
+        tab5_boot_button_pressed();
+    }
+}
+
 static void kbd_task(void *arg) {
     int errors = 0;
     TickType_t last_drain = 0;
+    TickType_t last_probe = 0;
     for (;;) {
-        if (!kbd_present) {
-            if (configure()) {
-                kbd_present = true;
-                errors = 0;
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(PROBE_MS));
-                continue;
-            }
-        }
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+        poll_boot_button();
         TickType_t now = xTaskGetTickCount();
+
+        if (!kbd_present) {
+            if (now - last_probe >= pdMS_TO_TICKS(PROBE_MS)) {
+                last_probe = now;
+                if (configure()) {
+                    kbd_present = true;
+                    errors = 0;
+                }
+            }
+            continue;
+        }
         if (gpio_get_level(TAB5_KBD_INT_GPIO) != 0 && now - last_drain < pdMS_TO_TICKS(IDLE_DRAIN_MS)) {
             continue;
         }
@@ -283,7 +300,7 @@ static void kbd_task(void *arg) {
 
 esp_err_t tab5_kbd_init(void) {
     gpio_config_t io = {
-        .pin_bit_mask = 1ULL << TAB5_KBD_INT_GPIO,
+        .pin_bit_mask = (1ULL << TAB5_KBD_INT_GPIO) | (1ULL << TAB5_BOOT_BUTTON_GPIO),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };

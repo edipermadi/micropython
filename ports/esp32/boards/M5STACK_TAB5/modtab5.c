@@ -129,6 +129,18 @@ static mp_obj_t tab5_poweroff(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(tab5_poweroff_obj, tab5_poweroff);
 
+// The BOOT button powers off. The keyboard task calls this; the power-off
+// itself runs in the MicroPython task, as a scheduled callback.
+static mp_obj_t tab5_poweroff_cb(mp_obj_t arg) {
+    return tab5_poweroff();
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(tab5_poweroff_cb_obj, tab5_poweroff_cb);
+
+void tab5_boot_button_pressed(void) {
+    mp_sched_schedule(MP_OBJ_FROM_PTR(&tab5_poweroff_cb_obj), mp_const_none);
+    mp_hal_wake_main_task();
+}
+
 // tab5.keyboard() -> firmware version, or None if no keyboard is attached
 static mp_obj_t tab5_keyboard(void) {
     if (!tab5_kbd_connected()) {

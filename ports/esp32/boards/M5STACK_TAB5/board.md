@@ -32,6 +32,9 @@ tab5.keyboard_events() # last raw key events, eg [(0, b'enter')]
 tab5.poweroff()        # switch off (deep sleep instead while on USB power)
 ```
 
+Pressing the BOOT button (GPIO35) also powers off, whether the REPL is idle
+or a program is running.
+
 To sleep and wake up again after a time, use `machine.deepsleep(ms)`; the
 board restarts from the beginning when it wakes.
 
