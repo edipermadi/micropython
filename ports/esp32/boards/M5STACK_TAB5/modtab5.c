@@ -28,7 +28,10 @@
 
 #include "py/runtime.h"
 #include "py/mperrno.h"
+#include "py/mphal.h"
 #include "tab5_board.h"
+#include "driver/gpio.h"
+#include "esp_sleep.h"
 
 #if MICROPY_HW_TAB5_TERM
 
@@ -85,6 +88,47 @@ static mp_obj_t tab5_panel(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(tab5_panel_obj, tab5_panel);
 
+// tab5.poweroff(): switch the Tab5 off.
+//
+// Like M5Unified: pin 4 (PWROFF_PULSE) of the I/O expander at 0x44 is toggled
+// ten times, 50 ms apart, which makes the power controller cut the battery
+// supply. While USB powers the board it stays on, so it then enters deep sleep
+// with no wake source, until the reset or power button is pressed.
+// The expander is reached through machine.I2C(1) (the system bus), so this
+// works whether or not Python code has that bus open.
+static mp_obj_t tab5_poweroff(void) {
+    mp_obj_t machine = mp_import_name(MP_QSTR_machine, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
+    mp_obj_t i2c = mp_call_function_1(mp_load_attr(machine, MP_QSTR_I2C), MP_OBJ_NEW_SMALL_INT(1));
+    mp_obj_t args[5];
+
+    // Read the expander's output register, to change only pin 4.
+    mp_load_method(i2c, MP_QSTR_readfrom_mem, args);
+    args[2] = MP_OBJ_NEW_SMALL_INT(0x44);
+    args[3] = MP_OBJ_NEW_SMALL_INT(0x05);
+    args[4] = MP_OBJ_NEW_SMALL_INT(1);
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(mp_call_method_n_kw(3, 0, args), &bufinfo, MP_BUFFER_READ);
+    uint8_t out = ((uint8_t *)bufinfo.buf)[0];
+
+    // Backlight off first, so the screen goes dark straight away.
+    gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 0);
+
+    for (int i = 0; i < 10; i++) {
+        uint8_t v = (i & 1) ? (out | (1 << 4)) : (out & ~(1 << 4));
+        mp_load_method(i2c, MP_QSTR_writeto_mem, args);
+        args[2] = MP_OBJ_NEW_SMALL_INT(0x44);
+        args[3] = MP_OBJ_NEW_SMALL_INT(0x05);
+        args[4] = mp_obj_new_bytes(&v, 1);
+        mp_call_method_n_kw(3, 0, args);
+        mp_hal_delay_ms(50);
+    }
+
+    // Still running, so powered over USB.
+    esp_deep_sleep_start();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(tab5_poweroff_obj, tab5_poweroff);
+
 // tab5.keyboard() -> firmware version, or None if no keyboard is attached
 static mp_obj_t tab5_keyboard(void) {
     if (!tab5_kbd_connected()) {
@@ -137,6 +181,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rotation), MP_ROM_PTR(&tab5_rotation_obj) },
     { MP_ROM_QSTR(MP_QSTR_size), MP_ROM_PTR(&tab5_size_obj) },
     { MP_ROM_QSTR(MP_QSTR_panel), MP_ROM_PTR(&tab5_panel_obj) },
+    { MP_ROM_QSTR(MP_QSTR_poweroff), MP_ROM_PTR(&tab5_poweroff_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard), MP_ROM_PTR(&tab5_keyboard_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_events), MP_ROM_PTR(&tab5_keyboard_events_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_leds), MP_ROM_PTR(&tab5_keyboard_leds_obj) },

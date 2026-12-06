@@ -43,17 +43,18 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "extmod/font_petme128_8x8.h"
+#include "tab5_font.h"
 
 #ifndef MICROPY_HW_TAB5_TERM_ROTATION
 #define MICROPY_HW_TAB5_TERM_ROTATION (3)
 #endif
 
-// 8x8 glyphs drawn at 2x, plus a pixel of spacing above and below.
-#define GLYPH_SCALE     (2)
-#define CELL_W          (8 * GLYPH_SCALE)
-#define CELL_H          (8 * GLYPH_SCALE + 2)
-#define CELLS_MAX       ((TAB5_LCD_H_RES / CELL_W) * (TAB5_LCD_V_RES / CELL_H) + TAB5_LCD_V_RES / CELL_H)
+// Anti-aliased glyphs from tab5_font.h (see make_font.py).
+#define CELL_W          (FONT_W)
+#define CELL_H          (FONT_H)
+#define CELLS_PORTRAIT  ((TAB5_LCD_H_RES / CELL_W) * (TAB5_LCD_V_RES / CELL_H))
+#define CELLS_LANDSCAPE ((TAB5_LCD_V_RES / CELL_W) * (TAB5_LCD_H_RES / CELL_H))
+#define CELLS_MAX       (CELLS_PORTRAIT > CELLS_LANDSCAPE ? CELLS_PORTRAIT : CELLS_LANDSCAPE)
 
 #define FRAME_MS        (20)
 #define BLINK_MS        (500)
@@ -62,6 +63,7 @@
 #define DEFAULT_BG      (0)
 #define ATTR(fg, bg)    ((uint8_t)(((bg) << 4) | (fg)))
 #define CELL(ch, attr)  ((uint16_t)(((attr) << 8) | (ch)))
+#define CH_BOLD         (0x80)   // set in a cell's character byte for bold
 #define CELL_DIRTY      (0xffff) // never a valid cell, forces a redraw
 
 #define CSI_MAX_PARAMS  (4)
@@ -86,7 +88,7 @@ static struct {
     bool enabled;
     int rotation;
     int cols, rows;
-    // Text grid, rows * cols cells of (attr << 8 | char).
+    // Text grid, rows * cols cells of (attr << 8 | bold << 7 | char).
     uint16_t *cells;
     // What is currently on screen, and a snapshot taken by the render task.
     uint16_t *shown;
@@ -108,9 +110,6 @@ static struct {
 
 static uint8_t cur_attr(void) {
     uint8_t fg = term.fg, bg = term.bg;
-    if (term.bold && fg < 8) {
-        fg += 8;
-    }
     if (term.reverse) {
         uint8_t t = fg;
         fg = bg;
@@ -145,7 +144,7 @@ static void put_char(uint8_t c) {
         term.cx = 0;
         line_feed();
     }
-    term.cells[term.cy * term.cols + term.cx] = CELL(c, cur_attr());
+    term.cells[term.cy * term.cols + term.cx] = CELL(c | (term.bold ? CH_BOLD : 0), cur_attr());
     term.cx++;
 }
 
@@ -399,25 +398,37 @@ static void draw_cell(int col, int row, uint16_t cell, intptr_t *lo, intptr_t *h
             dy = 1;
             break;
     }
-    uint8_t ch = cell & 0xff;
+    bool bold = cell & CH_BOLD;
+    uint8_t ch = cell & 0x7f;
     uint8_t attr = cell >> 8;
-    uint16_t fg = palette[attr & 0x0f];
-    uint16_t bg = palette[attr >> 4];
-    if (ch < 32 || ch > 127) {
+    if (ch < FONT_FIRST || ch > FONT_LAST) {
         ch = '?';
     }
-    const uint8_t *glyph = &font_petme128_8x8[(ch - 32) * 8];
+    const uint8_t *glyph = (bold ? font_bold : font_regular)[ch - FONT_FIRST];
+
+    // Blend the foreground over the background for each of the 16 coverage
+    // levels, per RGB565 channel.
+    uint16_t fg = palette[attr & 0x0f];
+    uint16_t bg = palette[attr >> 4];
+    uint16_t lut[16];
+    int fr = fg >> 11, fgn = (fg >> 5) & 0x3f, fb_ = fg & 0x1f;
+    int br = bg >> 11, bgn = (bg >> 5) & 0x3f, bb = bg & 0x1f;
+    for (int a = 0; a < 16; a++) {
+        int r = br + (fr - br) * a / 15;
+        int g = bgn + (fgn - bgn) * a / 15;
+        int b = bb + (fb_ - bb) * a / 15;
+        lut[a] = (uint16_t)((r << 11) | (g << 5) | b);
+    }
+
     int x0 = col * CELL_W;
     int y0 = row * CELL_H;
     uint16_t *fb = term.fb;
-
     for (int y = 0; y < CELL_H; y++) {
-        int gy = (y - 1) / GLYPH_SCALE; // one spacing row above the glyph
-        bool in_glyph = y >= 1 && gy < 8;
+        const uint8_t *src = glyph + y * FONT_STRIDE;
         intptr_t idx = base + (intptr_t)x0 * dx + (intptr_t)(y0 + y) * dy;
         for (int x = 0; x < CELL_W; x++, idx += dx) {
-            bool on = in_glyph && (glyph[x / GLYPH_SCALE] >> gy) & 1;
-            fb[idx] = on ? fg : bg;
+            uint8_t b = src[x >> 1];
+            fb[idx] = lut[(x & 1) ? (b & 0x0f) : (b >> 4)];
         }
     }
 

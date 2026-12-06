@@ -9,7 +9,8 @@ goes to both, and input is accepted from both.
 
 - All three panels the Tab5 has shipped with (ILI9881C, ST7123, ST7121) are
   detected at start-up. `tab5.panel()` returns the one found.
-- The terminal is 80x40 characters in landscape and 45x71 in portrait. It
+- Text is drawn in Meslo LG S (anti-aliased, with a bold face), 106x31
+  characters in landscape and 60x55 in portrait. It
   understands the VT100 sequences the REPL uses, plus colours (`ESC[...m`).
 - Ctrl+letter on the keyboard sends the control character, so Ctrl-C
   interrupts a running program, Ctrl-D soft-resets and Ctrl-E enters paste mode.
@@ -27,7 +28,12 @@ tab5.term(False)       # stop mirroring the REPL to the display
 tab5.panel()           # 'ILI9881C', 'ST7123' or 'ST7121'
 tab5.keyboard()        # keyboard firmware version, or None if not attached
 tab5.keyboard_leds((0, 0, 32), (32, 0, 0))   # the keyboard's two RGB LEDs
+tab5.keyboard_events() # last raw key events, eg [(0, b'enter')]
+tab5.poweroff()        # switch off (deep sleep instead while on USB power)
 ```
+
+To sleep and wake up again after a time, use `machine.deepsleep(ms)`; the
+board restarts from the beginning when it wakes.
 
 The backlight (GPIO22) is switched fully on at start-up. To dim it:
 
