@@ -275,6 +275,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_keyboard_events), MP_ROM_PTR(&tab5_keyboard_events_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_leds), MP_ROM_PTR(&tab5_keyboard_leds_obj) },
     { MP_ROM_QSTR(MP_QSTR_camera), MP_ROM_PTR(&tab5_camera_module) },
+    { MP_ROM_QSTR(MP_QSTR_jpeg), MP_ROM_PTR(&tab5_jpeg_module) },
 };
 static MP_DEFINE_CONST_DICT(tab5_module_globals, tab5_module_globals_table);
 

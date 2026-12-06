@@ -143,5 +143,6 @@ esp_err_t tab5_kbd_set_leds(uint8_t r1, uint8_t g1, uint8_t b1, uint8_t r2, uint
 
 // The tab5.camera submodule.
 extern const struct _mp_obj_module_t tab5_camera_module;
+extern const struct _mp_obj_module_t tab5_jpeg_module;
 
 #endif // MICROPY_INCLUDED_ESP32_BOARDS_M5STACK_TAB5_TAB5_BOARD_H

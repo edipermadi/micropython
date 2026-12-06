@@ -156,7 +156,8 @@ set it from Python with `tab5.brightness(percent)` rather than through the pin.
 
 The board's own functions are in the `tab5` package: `tab5` itself has the
 display, terminal, touch, power and status functions, with the hardware in
-submodules, `tab5.audio`, `tab5.camera`, `tab5.imu` and `tab5.rtc`.
+submodules, `tab5.audio`, `tab5.camera`, `tab5.jpeg`, `tab5.imu` and
+`tab5.rtc`.
 
 Audio (the `tab5.audio` module, frozen Python): the ES8388 codec drives the
 speaker and the headphone jack, and the ES7210 records from the two
@@ -195,7 +196,28 @@ camera.deinit()                     # stop and free the ~5.5MB of frames
 ```
 
 `frame()` scales the picture to any size up to 1280x720, cropping the middle
-if the aspect ratio isn't 16:9. The camera starts on first use and keeps
+if the aspect ratio isn't 16:9. `save()` and `jpeg()` compress with the
+P4's JPEG encoder (about 150 ms for a picture once the camera is running).
+
+JPEG pictures (`tab5.jpeg`) are decoded by the P4's JPEG decoder and scaled
+and rotated by its PPA:
+
+```python
+from tab5 import jpeg
+jpeg.show('/photo.jpg')             # full screen until a key or Ctrl-C
+jpeg.show(camera.jpeg(), 3)         # bytes too; for 3 seconds
+jpeg.info('/photo.jpg')             # (width, height)
+w, h, px = jpeg.decode('/photo.jpg', width=320, height=240)  # fit in 320x240
+fb = framebuf.FrameBuffer(px, w, h, framebuf.RGB565)
+```
+
+`show()` fits the picture to the screen in the terminal's rotation, centred
+on black. `decode()` gives RGB565 pixels (as `framebuf.RGB565`), at full size
+or scaled to fit `width` and/or `height`. Both turn the picture upright by
+its EXIF orientation (as phones save it). Baseline JPEGs only (not
+progressive ones), colour or grey, up to 16383 pixels a side; the decoded
+picture (2 bytes a pixel) has to fit in PSRAM: a 4000x3000 photo takes
+about 1 s. The camera starts on first use and keeps
 running (about 30 frames per second into PSRAM) until `camera.deinit()`.
 
 IMU (`tab5.imu`, frozen Python): the BMI270 accelerometer and gyroscope.
