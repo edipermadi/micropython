@@ -60,6 +60,13 @@ esp_err_t tab5_display_init(uint16_t **fb);
 const char *tab5_display_panel_name(void);
 // Backlight brightness 0..100 %, and on/off (for blanking) on top of that.
 void tab5_backlight_set(int percent);
+
+// Settings kept in NVS over restarts (tab5_settings.c).
+int tab5_setting_get(const char *key, int dflt);
+void tab5_setting_set(const char *key, int value);
+void tab5_settings_poll(void);
+void tab5_settings_flush(void);
+extern const struct _mp_obj_fun_builtin_var_t tab5_setting_obj;
 int tab5_backlight_get(void);
 void tab5_backlight_enable(bool on);
 
@@ -74,6 +81,15 @@ bool tab5_term_get_enabled(void);
 void tab5_term_set_rotation(int rotation);
 int tab5_term_get_rotation(void);
 void tab5_term_get_size(int *cols, int *rows);
+int tab5_term_set_font(int px);
+int tab5_term_get_font(void);
+void tab5_term_font_step(int step);
+void tab5_term_set_view(int lines);
+int tab5_term_get_view(void);
+void tab5_term_scroll_by(int lines, bool pages);
+void tab5_term_view_live(void);
+int tab5_term_cell_height(void);
+void tab5_touch_tick(void);
 // Lend the frame buffer to the camera preview and give it back.
 void tab5_term_pause(bool pause);
 uint16_t *tab5_term_framebuffer(void);

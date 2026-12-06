@@ -227,9 +227,29 @@ static void handle_event(const uint8_t *buf, size_t len) {
             return;
         }
     }
+    if ((mod & MOD_CTRL) && !(mod & MOD_ALT) && n == 1
+        && (chars[0] == '=' || chars[0] == '+' || chars[0] == '-' || chars[0] == '0')) {
+        // Ctrl+= (or +) / Ctrl+- : font size; Ctrl+0: the smallest.
+        tab5_term_wake();
+        tab5_term_font_step(chars[0] == '-' ? -1 : chars[0] == '0' ? 0 : 1);
+        return;
+    }
+    if ((mod & MOD_CTRL) && !(mod & MOD_ALT) && n > 1) {
+        // Ctrl+Up/Down: scroll back or forward a line; Ctrl+Home/End: a page.
+        const char *seq = lookup_name(chars, n);
+        int step = seq == NULL ? 0 : !strcmp(seq, "\x1b[A") || !strcmp(seq, "\x1b[H") ? 1
+            : !strcmp(seq, "\x1b[B") || !strcmp(seq, "\x1b[F") ? -1 : 0;
+        if (step) {
+            if (!tab5_term_wake()) {
+                tab5_term_scroll_by(step, seq[2] == 'H' || seq[2] == 'F');
+            }
+            return;
+        }
+    }
     if (mod & MOD_CTRL && !(mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 'l') {
         // Ctrl+L clears the screen (the REPL ignores it anyway).
         tab5_term_wake();
+        tab5_term_view_live();
         tab5_term_clear_keep_line();
         return;
     }
@@ -237,6 +257,8 @@ static void handle_event(const uint8_t *buf, size_t len) {
         // The key that wakes up a blank screen isn't typed.
         return;
     }
+    // Typing goes back to the live screen.
+    tab5_term_view_live();
     if ((mod & MOD_ALT)) {
         stdin_put(0x1b);
     }
@@ -343,6 +365,7 @@ static void kbd_task(void *arg) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
         poll_boot_button();
+        tab5_settings_poll();
         TickType_t now = xTaskGetTickCount();
 
         if (!kbd_present) {
@@ -398,8 +421,9 @@ esp_err_t tab5_kbd_init(void) {
     if (err != ESP_OK) {
         return err;
     }
-    // Above the MicroPython task so typing works while Python is busy.
-    if (xTaskCreate(kbd_task, "tab5_kbd", 3072, NULL, ESP_TASK_PRIO_MIN + 3, NULL) != pdPASS) {
+    // Above the MicroPython task so typing works while Python is busy. It
+    // also saves settings to NVS (tab5_settings_poll), hence the stack.
+    if (xTaskCreate(kbd_task, "tab5_kbd", 4096, NULL, ESP_TASK_PRIO_MIN + 3, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

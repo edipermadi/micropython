@@ -85,6 +85,28 @@ static mp_obj_t tab5_size(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(tab5_size_obj, tab5_size);
 
+// tab5.font_size([px]) -> the terminal's font size in pixels. Setting it
+// uses the biggest size available no bigger than px (20, 24, 28, 32, 40),
+// keeps it over restarts and returns it.
+static mp_obj_t tab5_font_size(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return MP_OBJ_NEW_SMALL_INT(tab5_term_get_font());
+    }
+    return MP_OBJ_NEW_SMALL_INT(tab5_term_set_font(mp_obj_get_int(args[0])));
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_font_size_obj, 0, 1, tab5_font_size);
+
+// tab5.scroll([lines]) -> how many lines the screen is scrolled back (0:
+// live). Setting it scrolls back that far, as far as there is scrollback;
+// any output goes back to the live screen.
+static mp_obj_t tab5_scroll(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 1) {
+        tab5_term_set_view(mp_obj_get_int(args[0]));
+    }
+    return MP_OBJ_NEW_SMALL_INT(tab5_term_get_view());
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_scroll_obj, 0, 1, tab5_scroll);
+
 // tab5.blank_after([seconds]): get, or set how long the screen stays on with
 // no output and no keys pressed. 0 keeps it on.
 static mp_obj_t tab5_blank_after(size_t n_args, const mp_obj_t *args) {
@@ -150,6 +172,9 @@ static mp_obj_t tab5_poweroff(void) {
 
     // Backlight off first, so the screen goes dark straight away.
     tab5_backlight_enable(false);
+
+    // Save a brightness or volume change made just before.
+    tab5_settings_flush();
 
     // Keyboard LEDs off (no-op without a keyboard), then the accessory rails.
     tab5_kbd_set_leds(0, 0, 0, 0, 0, 0);
@@ -239,6 +264,9 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_battery), MP_ROM_PTR(&tab5_battery_obj) },
     { MP_ROM_QSTR(MP_QSTR_panel), MP_ROM_PTR(&tab5_panel_obj) },
     { MP_ROM_QSTR(MP_QSTR_poweroff), MP_ROM_PTR(&tab5_poweroff_obj) },
+    { MP_ROM_QSTR(MP_QSTR_font_size), MP_ROM_PTR(&tab5_font_size_obj) },
+    { MP_ROM_QSTR(MP_QSTR_scroll), MP_ROM_PTR(&tab5_scroll_obj) },
+    { MP_ROM_QSTR(MP_QSTR__setting), MP_ROM_PTR(&tab5_setting_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard), MP_ROM_PTR(&tab5_keyboard_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_events), MP_ROM_PTR(&tab5_keyboard_events_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_leds), MP_ROM_PTR(&tab5_keyboard_leds_obj) },

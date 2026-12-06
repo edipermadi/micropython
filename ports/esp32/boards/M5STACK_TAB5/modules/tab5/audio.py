@@ -22,6 +22,7 @@
 
 from machine import I2C, I2S, Pin
 import struct
+import _tab5
 
 ES8388 = 0x10
 ES7210 = 0x40
@@ -36,7 +37,9 @@ MCK, SCK, WS, SD, SD_IN = 30, 27, 29, 26, 28
 I2S_ID = 0
 
 _i2c = None
-_volume = 60
+_volume = _tab5._setting("volume")  # kept over restarts
+if _volume is None:
+    _volume = 60
 _ready = False
 _mic_gain = 30
 
@@ -90,7 +93,10 @@ def volume(percent=None):
     global _volume
     if percent is None:
         return _volume
-    _volume = max(0, min(100, int(percent)))
+    percent = max(0, min(100, int(percent)))
+    if percent != _volume:
+        _tab5._setting("volume", percent)  # saved a second later
+    _volume = percent
     if _ready:
         # DAC attenuation in 0.5 dB steps: 100 % = -3.5 dB, 1 % = -51 dB.
         reg = 0xC0 if _volume == 0 else 7 + (100 - _volume) * 95 // 100

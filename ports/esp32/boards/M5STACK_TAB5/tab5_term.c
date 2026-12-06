@@ -35,6 +35,7 @@
 // DSI DMA sees it. Scrolling therefore costs one memmove of the grid, and a burst
 // of output is drawn at most once per frame.
 
+#include <stdio.h>
 #include <string.h>
 #include "tab5_board.h"
 #include "esp_cache.h"
@@ -50,15 +51,22 @@
 #define MICROPY_HW_TAB5_TERM_ROTATION (3)
 #endif
 
-// Anti-aliased glyphs from tab5_font.h (see make_font.py).
-#define CELL_W          (FONT_W)
-#define CELL_H          (FONT_H)
+// Anti-aliased glyphs from tab5_font.h (see make_font.py), in several
+// sizes; term.font is the one in use. The smallest (fonts[0]) has the most
+// cells, so the grids are sized for it.
+#define CELL_W          (term.font->w)
+#define CELL_H          (term.font->h)
 // Underline: two pixel rows, starting two below the baseline.
 #define UNDERLINE_H     (2)
-#define UNDERLINE_Y     (FONT_BASELINE + 2 + UNDERLINE_H <= CELL_H ? FONT_BASELINE + 2 : CELL_H - UNDERLINE_H)
-#define CELLS_PORTRAIT  ((TAB5_LCD_H_RES / CELL_W) * (TAB5_LCD_V_RES / CELL_H))
-#define CELLS_LANDSCAPE ((TAB5_LCD_V_RES / CELL_W) * (TAB5_LCD_H_RES / CELL_H))
+#define CELLS_PORTRAIT  ((TAB5_LCD_H_RES / fonts[0].w) * (TAB5_LCD_V_RES / fonts[0].h))
+#define CELLS_LANDSCAPE ((TAB5_LCD_V_RES / fonts[0].w) * (TAB5_LCD_H_RES / fonts[0].h))
 #define CELLS_MAX       (CELLS_PORTRAIT > CELLS_LANDSCAPE ? CELLS_PORTRAIT : CELLS_LANDSCAPE)
+
+// Scrollback: the last SB_LINES lines scrolled off the top, in PSRAM, each
+// kept SB_COLS cells wide (the widest grid), padded with blanks.
+#define SB_LINES        (1000)
+#define SB_COLS         ((TAB5_LCD_H_RES > TAB5_LCD_V_RES ? TAB5_LCD_H_RES : TAB5_LCD_V_RES) / fonts[0].w)
+#define SB_STATUS_MS    (3600000) // the scrollback bar stays while scrolled back
 
 #define FRAME_MS        (20)
 #define BLINK_MS        (500)
@@ -167,6 +175,7 @@ static struct {
     TickType_t status_until;
     cell_t status[STATUS_MAX];
     int rotation;
+    const font_t *font;
     int cols, rows;
     // Text grid, rows * cols cells (see cell_t).
     cell_t *cells;
@@ -193,6 +202,10 @@ static struct {
     int nparams;
     bool csi_private;
     uint32_t generation; // bumped by every change to the grid
+    // Scrollback ring: sb_count lines, the newest just before sb_next.
+    cell_t *sb;
+    int sb_next, sb_count;
+    int view;            // lines scrolled back, 0 for the live screen
 } term;
 
 // ---------------------------------------------------------------------------
@@ -224,13 +237,48 @@ static void fill_cells(int from, int to) {
     }
 }
 
+// Keep a row of cells (of cols) in the scrollback.
+static void sb_push(const cell_t *row, int cols) {
+    if (term.sb == NULL) {
+        return;
+    }
+    int w = SB_COLS;
+    cell_t *dst = term.sb + term.sb_next * w;
+    int n = cols < w ? cols : w;
+    memcpy(dst, row, n * sizeof(cell_t));
+    cell_t blank = CELL_COLOURS(DEFAULT_FG, DEFAULT_BG) | GLYPH_SPACE;
+    for (int i = n; i < w; i++) {
+        dst[i] = blank;
+    }
+    term.sb_next = (term.sb_next + 1) % SB_LINES;
+    if (term.sb_count < SB_LINES) {
+        term.sb_count++;
+    }
+    if (term.view > 0 && term.view < term.sb_count) {
+        // Stay on the same lines while scrolled back.
+        term.view++;
+    }
+}
+
+// Line i of the scrollback, 0 the oldest.
+static const cell_t *sb_line(int i) {
+    int first = (term.sb_next - term.sb_count + SB_LINES) % SB_LINES;
+    return term.sb + ((first + i) % SB_LINES) * SB_COLS;
+}
+
 // Scroll rows top..bottom (inclusive) up or down by n, blanking the rows
-// that come in.
+// that come in. Rows leaving the top of the main screen go to the
+// scrollback.
 static void scroll_rows_up(int top, int bottom, int n) {
     int h = bottom - top + 1;
     n = n > h ? h : n;
     if (n <= 0) {
         return;
+    }
+    if (top == 0 && !term.alt_active) {
+        for (int r = 0; r < n; r++) {
+            sb_push(term.cells + r * term.cols, term.cols);
+        }
     }
     cell_t *base = term.cells + top * term.cols;
     memmove(base, base + n * term.cols, (h - n) * term.cols * sizeof(cell_t));
@@ -353,6 +401,44 @@ static void reset_state(void) {
     term.utf8_left = 0;
     term.state = ST_NORMAL;
     fill_cells(0, term.cols * term.rows);
+}
+
+#define FONT_SETTING    "font"
+
+// The biggest font size no bigger than px (the smallest if all are).
+static int font_index(int px) {
+    int i = 0;
+    while (i + 1 < FONT_COUNT && fonts[i + 1].px <= px) {
+        i++;
+    }
+    return i;
+}
+
+// Fit a grid of cells into a new size, keeping the rows up to the cursor's
+// (as many of them as fit, the cursor row last) and cutting off columns
+// that don't fit. tmp has room for the old grid.
+static void regrid(cell_t *grid, cell_t *tmp, int old_cols, int old_rows, int cols, int rows, int *cx, int *cy, bool keep) {
+    memcpy(tmp, grid, old_cols * old_rows * sizeof(cell_t));
+    int first = *cy - (rows - 1);
+    first = first < 0 ? 0 : first;
+    for (int r = 0; keep && r < first; r++) {
+        sb_push(tmp + r * old_cols, old_cols);
+    }
+    cell_t blank = CELL_COLOURS(DEFAULT_FG, DEFAULT_BG) | GLYPH_SPACE;
+    for (int r = 0; r < rows; r++) {
+        cell_t *dst = grid + r * cols;
+        int src_row = first + r;
+        int n = 0;
+        if (src_row < old_rows) {
+            n = old_cols < cols ? old_cols : cols;
+            memcpy(dst, tmp + src_row * old_cols, n * sizeof(cell_t));
+        }
+        for (int c = n; c < cols; c++) {
+            dst[c] = blank;
+        }
+    }
+    *cy -= first;
+    *cx = *cx > cols ? cols : *cx;
 }
 
 static void set_geometry(int rotation) {
@@ -680,7 +766,10 @@ static void feed(uint8_t c) {
 // ---------------------------------------------------------------------------
 // Rendering, done by the render task only.
 
-static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi) {
+static void draw_cell(const font_t *font, int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi) {
+    const int cw = font->w, ch = font->h;
+    const int glyph_bytes = ch * font->stride;
+    const int underline_y = font->baseline + 2 + UNDERLINE_H <= ch ? font->baseline + 2 : ch - UNDERLINE_H;
     // Frame buffer index of logical pixel (x, y) is base + x * dx + y * dy.
     const int W = TAB5_LCD_H_RES, H = TAB5_LCD_V_RES;
     intptr_t base, dx, dy;
@@ -711,11 +800,11 @@ static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi)
     const uint8_t *glyph;
     if (g < FONT_ASCII_COUNT) {
         int face = ((cell & CELL_BOLD) ? 1 : 0) | ((cell & CELL_ITALIC) ? 2 : 0);
-        glyph = font_ascii[face][g];
+        glyph = font->ascii + (face * FONT_ASCII_COUNT + g) * glyph_bytes;
     } else if (g - FONT_ASCII_COUNT < FONT_EXTRA_COUNT) {
-        glyph = font_extra[g - FONT_ASCII_COUNT];
+        glyph = font->extra + (g - FONT_ASCII_COUNT) * glyph_bytes;
     } else {
-        glyph = font_ascii[0][GLYPH_UNKNOWN];
+        glyph = font->ascii + GLYPH_UNKNOWN * glyph_bytes;
     }
 
     // Blend the foreground over the background for each of the 16 coverage
@@ -738,19 +827,19 @@ static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi)
         lut[a] = (uint16_t)((r << 11) | (g << 5) | b);
     }
 
-    int x0 = col * CELL_W;
-    int y0 = row * CELL_H;
+    int x0 = col * cw;
+    int y0 = row * ch;
     uint16_t *fb = term.fb;
-    for (int y = 0; y < CELL_H; y++) {
-        const uint8_t *src = glyph + y * FONT_STRIDE;
+    for (int y = 0; y < ch; y++) {
+        const uint8_t *src = glyph + y * font->stride;
         intptr_t idx = base + (intptr_t)x0 * dx + (intptr_t)(y0 + y) * dy;
-        if (underline && y >= UNDERLINE_Y && y < UNDERLINE_Y + UNDERLINE_H) {
-            for (int x = 0; x < CELL_W; x++, idx += dx) {
+        if (underline && y >= underline_y && y < underline_y + UNDERLINE_H) {
+            for (int x = 0; x < cw; x++, idx += dx) {
                 fb[idx] = fg;
             }
             continue;
         }
-        for (int x = 0; x < CELL_W; x++, idx += dx) {
+        for (int x = 0; x < cw; x++, idx += dx) {
             uint8_t b = src[x >> 1];
             fb[idx] = lut[(x & 1) ? (b & 0x0f) : (b >> 4)];
         }
@@ -759,9 +848,9 @@ static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi)
     // Track the touched span of the frame buffer for the cache write-back.
     intptr_t c[4] = {
         base + (intptr_t)x0 * dx + (intptr_t)y0 * dy,
-        base + (intptr_t)(x0 + CELL_W - 1) * dx + (intptr_t)y0 * dy,
-        base + (intptr_t)x0 * dx + (intptr_t)(y0 + CELL_H - 1) * dy,
-        base + (intptr_t)(x0 + CELL_W - 1) * dx + (intptr_t)(y0 + CELL_H - 1) * dy,
+        base + (intptr_t)(x0 + cw - 1) * dx + (intptr_t)y0 * dy,
+        base + (intptr_t)x0 * dx + (intptr_t)(y0 + ch - 1) * dy,
+        base + (intptr_t)(x0 + cw - 1) * dx + (intptr_t)(y0 + ch - 1) * dy,
     };
     for (int i = 0; i < 4; i++) {
         if (c[i] < *lo) {
@@ -775,6 +864,7 @@ static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi)
 
 static uint32_t drawn_generation = 0;
 static int drawn_rotation = -1;
+static const font_t *drawn_font;
 static bool blink_on = true;
 static TickType_t last_blink;
 
@@ -787,6 +877,9 @@ static void render_task(void *arg) {
         xSemaphoreTake(term.draw_lock, portMAX_DELAY);
         render_pass();
         xSemaphoreGive(term.draw_lock);
+        if (term.enabled && !term.paused) {
+            tab5_touch_tick();
+        }
     }
 }
 
@@ -847,19 +940,35 @@ static void render_pass(void) {
     drawn_generation = term.generation;
     int n = term.cols * term.rows;
     int cols = term.cols;
-    memcpy(term.snap, term.cells, n * sizeof(cell_t));
+    if (term.view == 0) {
+        memcpy(term.snap, term.cells, n * sizeof(cell_t));
+    } else {
+        // Scrolled back: scrollback lines, then the top of the screen.
+        int w = cols < SB_COLS ? cols : SB_COLS;
+        for (int r = 0; r < term.rows; r++) {
+            int line = term.sb_count - term.view + r;
+            cell_t *dst = term.snap + r * cols;
+            if (line < term.sb_count) {
+                memcpy(dst, sb_line(line), w * sizeof(cell_t));
+            } else {
+                memcpy(dst, term.cells + (line - term.sb_count) * cols, cols * sizeof(cell_t));
+            }
+        }
+    }
     static cell_t status_copy[STATUS_MAX];
     bool status_snap = term.status_shown;
     if (status_snap) {
         memcpy(status_copy, term.status, cols * sizeof(cell_t));
     }
     int cursor = -1;
-    if (term.cursor_visible && blink_on) {
+    if (term.cursor_visible && blink_on && term.view == 0) {
         int cx = term.cx < term.cols ? term.cx : term.cols - 1;
         cursor = term.cy * term.cols + cx;
     }
-    if (term.rotation != drawn_rotation || term.force_redraw) {
+    const font_t *font = term.font;
+    if (term.rotation != drawn_rotation || font != drawn_font || term.force_redraw) {
         drawn_rotation = term.rotation;
+        drawn_font = font;
         term.force_redraw = false;
         memset(term.fb, 0, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t));
         for (int i = 0; i < CELLS_MAX; i++) {
@@ -883,7 +992,7 @@ static void render_pass(void) {
     intptr_t lo = INTPTR_MAX, hi = -1;
     for (int i = 0; i < n; i++) {
         if (term.snap[i] != term.shown[i]) {
-            draw_cell(i % cols, i / cols, term.snap[i], &lo, &hi);
+            draw_cell(font, i % cols, i / cols, term.snap[i], &lo, &hi);
             term.shown[i] = term.snap[i];
         }
     }
@@ -904,6 +1013,8 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.shown = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.snap = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.alt = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
+    // Without it there is just no scrollback.
+    term.sb = heap_caps_malloc(SB_LINES * SB_COLS * sizeof(cell_t), MALLOC_CAP_SPIRAM);
     term.lock = xSemaphoreCreateMutex();
     term.draw_lock = xSemaphoreCreateMutex();
     if (!term.cells || !term.shown || !term.snap || !term.lock || !term.draw_lock) {
@@ -913,6 +1024,7 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     init_palette();
     term.fb = fb;
     term.cursor_visible = true;
+    term.font = &fonts[font_index(tab5_setting_get(FONT_SETTING, fonts[0].px))];
     set_geometry(MICROPY_HW_TAB5_TERM_ROTATION);
     term.generation = 1;
     term.blank_s = BLANK_S_DEFAULT;
@@ -926,11 +1038,70 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     return ESP_OK;
 }
 
+// Scrollback view. The caller holds term.lock.
+static void show_view(void) {
+    if (term.view == 0) {
+        // The bar goes when the live screen is back.
+        term.status_shown = false;
+    } else {
+        char text[48];
+        snprintf(text, sizeof(text), "Scrollback \u2212%d / %d", term.view, term.sb_count);
+        xSemaphoreGive(term.lock);
+        tab5_term_show_status(text, SB_STATUS_MS);
+        xSemaphoreTake(term.lock, portMAX_DELAY);
+    }
+    term.generation++;
+}
+
+static void view_live(void) {
+    if (term.view != 0) {
+        term.view = 0;
+        term.status_shown = false;
+    }
+}
+
+// Scroll the view to lines back (0 the live screen), as far as there is
+// scrollback. Not while a full-screen program has the alternate screen.
+void tab5_term_set_view(int lines) {
+    if (term.lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    if (term.alt_active) {
+        lines = 0;
+    }
+    lines = lines < 0 ? 0 : lines > term.sb_count ? term.sb_count : lines;
+    if (lines != term.view) {
+        term.view = lines;
+        show_view();
+    }
+    xSemaphoreGive(term.lock);
+}
+
+int tab5_term_get_view(void) {
+    return term.view;
+}
+
+// Scroll by lines (positive: back), or by pages if pages is set.
+void tab5_term_scroll_by(int lines, bool pages) {
+    int step = pages ? lines * (term.rows - 1) : lines;
+    tab5_term_set_view(term.view + step);
+}
+
+void tab5_term_view_live(void) {
+    tab5_term_set_view(0);
+}
+
+int tab5_term_cell_height(void) {
+    return term.font != NULL ? term.font->h : 1;
+}
+
 void tab5_term_tx_strn(const char *str, size_t len) {
     if (term.lock == NULL || !term.enabled) {
         return;
     }
     xSemaphoreTake(term.lock, portMAX_DELAY);
+    view_live();
     for (size_t i = 0; i < len; i++) {
         feed((uint8_t)str[i]);
     }
@@ -1065,6 +1236,7 @@ void tab5_term_set_rotation(int rotation) {
         return;
     }
     xSemaphoreTake(term.lock, portMAX_DELAY);
+    term.view = 0;
     set_geometry(rotation);
     term.generation++;
     xSemaphoreGive(term.lock);
@@ -1072,6 +1244,62 @@ void tab5_term_set_rotation(int rotation) {
 
 int tab5_term_get_rotation(void) {
     return term.rotation;
+}
+
+// Use the font size px (the biggest available no bigger than it), keeping
+// what's on the screen as far as it fits; returns the size used.
+int tab5_term_set_font(int px) {
+    if (term.lock == NULL) {
+        return 0;
+    }
+    const font_t *font = &fonts[font_index(px)];
+    cell_t *tmp = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
+    if (tmp == NULL) {
+        return term.font->px;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    if (font != term.font) {
+        int old_cols = term.cols, old_rows = term.rows;
+        term.font = font;
+        int w = (term.rotation & 1) ? TAB5_LCD_V_RES : TAB5_LCD_H_RES;
+        int h = (term.rotation & 1) ? TAB5_LCD_H_RES : TAB5_LCD_V_RES;
+        term.cols = w / CELL_W;
+        term.rows = h / CELL_H;
+        term.view = 0;
+        regrid(term.cells, tmp, old_cols, old_rows, term.cols, term.rows, &term.cx, &term.cy, !term.alt_active);
+        if (term.alt != NULL && term.alt_active) {
+            // The main screen, kept while a full-screen program runs.
+            regrid(term.alt, tmp, old_cols, old_rows, term.cols, term.rows, &term.alt_cx, &term.alt_cy, true);
+        }
+        term.saved_cx = term.saved_cx >= term.cols ? term.cols - 1 : term.saved_cx;
+        term.saved_cy = term.saved_cy >= term.rows ? term.rows - 1 : term.saved_cy;
+        term.top = 0;
+        term.bottom = term.rows - 1;
+        term.generation++;
+    }
+    xSemaphoreGive(term.lock);
+    heap_caps_free(tmp);
+    tab5_setting_set(FONT_SETTING, font->px);
+    return font->px;
+}
+
+int tab5_term_get_font(void) {
+    return term.font != NULL ? term.font->px : 0;
+}
+
+// The font size step sizes away (+1 bigger, -1 smaller), as far as there are
+// sizes; 0 goes back to the smallest. Shows the new size.
+void tab5_term_font_step(int step) {
+    if (term.font == NULL) {
+        return;
+    }
+    int i = step == 0 ? 0 : (int)(term.font - fonts) + step;
+    i = i < 0 ? 0 : i >= FONT_COUNT ? FONT_COUNT - 1 : i;
+    int px = tab5_term_set_font(fonts[i].px);
+    char text[64];
+    snprintf(text, sizeof(text), "Font %d px  %d\u00d7%d%s", px, term.cols, term.rows,
+        i == 0 ? "  (smallest)" : i == FONT_COUNT - 1 ? "  (largest)" : "");
+    tab5_term_show_status(text, 2000);
 }
 
 void tab5_term_get_size(int *cols, int *rows) {

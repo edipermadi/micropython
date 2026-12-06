@@ -464,7 +464,13 @@ static esp_err_t backlight_pwm_init(void) {
     return ESP_OK;
 }
 
+#define BL_SETTING          "brightness"
+#define BL_RESTORE_MIN      (10)    // never come back to a dark screen
+
 static void backlight_init(void) {
+    // The brightness last set (tab5_backlight_set saves it).
+    int p = tab5_setting_get(BL_SETTING, 100);
+    bl_percent = p < BL_RESTORE_MIN ? BL_RESTORE_MIN : p > 100 ? 100 : p;
     if (backlight_pwm_init() != ESP_OK) {
         // Just on and off, then.
         bl_gen = NULL;
@@ -478,7 +484,11 @@ static void backlight_init(void) {
 }
 
 void tab5_backlight_set(int percent) {
-    bl_percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    if (percent != bl_percent) {
+        tab5_setting_set(BL_SETTING, percent);
+    }
+    bl_percent = percent;
     backlight_apply();
 }
 

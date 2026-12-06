@@ -10,8 +10,8 @@ goes to both, and input is accepted from both.
 
 - All three panels the Tab5 has shipped with (ILI9881C, ST7123, ST7121) are
   detected at start-up. `tab5.panel()` returns the one found.
-- Text is drawn in Meslo LG S (anti-aliased, with a bold face), 106x31
-  characters in landscape and 60x55 in portrait. It understands the
+- Text is drawn in Meslo LG S (anti-aliased, with a bold face), 106x27
+  characters in landscape and 60x49 in portrait. It understands the
   VT100/xterm sequences full-screen programs need: cursor movement, erasing,
   colours and attributes (`ESC[...m`), scroll regions, inserting and deleting
   lines and characters, and the alternate screen (`ESC[?1049h`).
@@ -26,6 +26,8 @@ The `tab5` module:
 import tab5
 tab5.rotation(3)       # 0/2 portrait, 1/3 landscape (clears the screen)
 tab5.size()            # (cols, rows)
+tab5.font_size(28)     # 20 (default), 24, 28, 32 or 40 px; kept over restarts
+tab5.scroll(100)       # scroll back 100 lines (0: live); output scrolls back down
 tab5.clear()
 tab5.term(False)       # stop mirroring the REPL to the display (tab5.term() tells)
 tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
@@ -115,6 +117,17 @@ board restarts from the beginning when it wakes.
 Keys on the keyboard, besides the ones the REPL uses:
 
 - Ctrl+L: clear the screen, keeping the line being typed (moved to the top).
+- Ctrl+Up / Ctrl+Down: scroll back or forward a line; Ctrl+Home / Ctrl+End:
+  a page. The last 1000 lines that went off the top are kept (not what
+  full-screen programs draw); a bar at the top shows how far back you are.
+  Any other key, and any output, go back to the live screen. Dragging a
+  finger down or up the screen scrolls too (not while a program reads the
+  touch screen with `tab5.touch()`), and a touch wakes a blank screen.
+- Ctrl+= (or Ctrl++) / Ctrl+-: bigger or smaller text, through 20, 24, 28,
+  32 and 40 px (106x27 to 53x14 characters in landscape); Ctrl+0 goes back to
+  20 px, the smallest. The lines up to the cursor stay on the screen, and the
+  size is kept over restarts. A program already running full-screen (curses)
+  doesn't see the new size until it starts again.
 - Ctrl+Alt+S: the status bar (see above).
 - Ctrl+Alt+Q: power off. The status bar asks first: Y powers off (as
   `tab5.poweroff()`), any other key cancels, as does no answer in 10 seconds.
@@ -122,7 +135,10 @@ Keys on the keyboard, besides the ones the REPL uses:
 - Ctrl+Alt+- / Ctrl+Alt++ (or =): speaker and headphone volume (`tab5.audio`),
   in steps of 10%; 0% mutes.
 
-Both show the new level at the top of the screen for two seconds. The
+Both show the new level at the top of the screen for two seconds. Both are
+kept over restarts and power off (in NVS, a second after the last change),
+whether set by the keys, `tab5.brightness()` or `tab5.audio.volume()`; the
+brightness comes back as at least 10%. The
 backlight (GPIO22) is driven by MCPWM, so `machine.PWM` channels stay free;
 set it from Python with `tab5.brightness(percent)` rather than through the pin.
 

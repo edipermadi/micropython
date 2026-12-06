@@ -18,6 +18,7 @@ set(MICROPY_SOURCE_BOARD
     ${MICROPY_BOARD_DIR}/tab5_status.c
     ${MICROPY_BOARD_DIR}/tab5_touch.c
     ${MICROPY_BOARD_DIR}/tab5_sqlite.c
+    ${MICROPY_BOARD_DIR}/tab5_settings.c
     ${MICROPY_BOARD_DIR}/tab5_sqlite_lib.c
 )
 

@@ -37,7 +37,10 @@
 #include <string.h>
 #include "py/runtime.h"
 #include "py/mperrno.h"
+#include "py/mphal.h"
 #include "extmod/modmachine.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "tab5_board.h"
 
 #if MICROPY_HW_TAB5_TERM
@@ -147,7 +150,7 @@ static bool read_st7123(void) {
 
 // Native portrait coordinates to those of the rotated screen; the inverse of
 // the mapping in tab5_term.c's draw_cell().
-static mp_obj_t point(int px, int py) {
+static void map_point(int px, int py, int *x_out, int *y_out) {
     const int W = TAB5_LCD_H_RES, H = TAB5_LCD_V_RES;
     px = px < 0 ? 0 : px >= W ? W - 1 : px;
     py = py < 0 ? 0 : py >= H ? H - 1 : py;
@@ -170,12 +173,20 @@ static mp_obj_t point(int px, int py) {
             y = px;
             break;
     }
+    *x_out = x;
+    *y_out = y;
+}
+
+static mp_obj_t point(int px, int py) {
+    int x, y;
+    map_point(px, py, &x, &y);
     mp_obj_t t[2] = { MP_OBJ_NEW_SMALL_INT(x), MP_OBJ_NEW_SMALL_INT(y) };
     return mp_obj_new_tuple(2, t);
 }
 
-// tab5.touch() -> [(x, y), ...], empty when nothing touches the screen.
-static mp_obj_t tab5_touch(void) {
+// Read the controller into touch.n/x/y; false if it doesn't answer. May
+// raise (opening machine.I2C(1)).
+static bool touch_read(void) {
     bool ok = false;
     // Try twice: machine.I2C(1) may have been deinitialised (soft reset).
     for (int attempt = 0; attempt < 2 && !ok; attempt++) {
@@ -184,7 +195,93 @@ static mp_obj_t tab5_touch(void) {
         }
         ok = touch.gt911 ? read_gt911() : read_st7123();
     }
-    if (!ok) {
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling the terminal by dragging a finger up or down; a touch also wakes
+// a blank screen. The render task asks for a read every TOUCH_POLL_MS
+// (tab5_touch_tick); it is done in the MicroPython task, as a scheduled
+// callback, because that is where machine.I2C(1) is used. While Python
+// itself reads the touch screen (tab5.touch()), the terminal leaves it alone.
+
+#define TOUCH_POLL_MS       (50)
+#define APP_QUIET_MS        (2000)  // after tab5.touch(), no scrolling for this long
+#define QUEUED_TIMEOUT_MS   (1000)  // a callback lost (soft reset) doesn't block polling
+
+static volatile TickType_t app_touch_at;
+static volatile TickType_t queued_at;
+static volatile bool queued;
+static struct {
+    bool down;          // a finger is on the screen
+    bool ignore;        // ...but it woke the screen up
+    int y0, view0;      // where the drag began
+} drag;
+
+static void scroll_gesture(void) {
+    if (touch.n == 0) {
+        drag.down = false;
+        return;
+    }
+    int x, y;
+    map_point(touch.x[0], touch.y[0], &x, &y);
+    if (!drag.down) {
+        drag.down = true;
+        drag.ignore = tab5_term_wake();
+        drag.y0 = y;
+        drag.view0 = tab5_term_get_view();
+        return;
+    }
+    if (!drag.ignore) {
+        // Dragging down shows older lines, as on a phone.
+        tab5_term_set_view(drag.view0 + (y - drag.y0) / tab5_term_cell_height());
+    }
+}
+
+static mp_obj_t touch_scroll_cb(mp_obj_t arg) {
+    queued = false;
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        bool ok = touch_read();
+        nlr_pop();
+        if (ok) {
+            scroll_gesture();
+        }
+    } else {
+        touch.i2c = NULL;
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(touch_scroll_cb_obj, touch_scroll_cb);
+
+// Called by the terminal's render task every frame while the REPL is shown.
+void tab5_touch_tick(void) {
+    static TickType_t last;
+    TickType_t now = xTaskGetTickCount();
+    if (now - last < pdMS_TO_TICKS(TOUCH_POLL_MS)) {
+        return;
+    }
+    last = now;
+    if (now - app_touch_at < pdMS_TO_TICKS(APP_QUIET_MS)) {
+        return;
+    }
+    if (queued && now - queued_at < pdMS_TO_TICKS(QUEUED_TIMEOUT_MS)) {
+        return;
+    }
+    queued = true;
+    queued_at = now;
+    if (mp_sched_schedule(MP_OBJ_FROM_PTR(&touch_scroll_cb_obj), mp_const_none)) {
+        mp_hal_wake_main_task();
+    } else {
+        queued = false;
+    }
+}
+
+// tab5.touch() -> [(x, y), ...], empty when nothing touches the screen.
+static mp_obj_t tab5_touch(void) {
+    app_touch_at = xTaskGetTickCount();
+    drag.down = false;
+    if (!touch_read()) {
         mp_raise_OSError(MP_EIO);
     }
     mp_obj_t list = mp_obj_new_list(0, NULL);
