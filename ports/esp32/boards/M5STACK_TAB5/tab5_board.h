@@ -71,6 +71,11 @@ void tab5_term_get_size(int *cols, int *rows);
 // Lend the frame buffer to the camera preview and give it back.
 void tab5_term_pause(bool pause);
 uint16_t *tab5_term_framebuffer(void);
+// The screen blanks after a number of idle seconds (no output, no keys);
+// 0 disables it. tab5_term_wake() returns true if the screen was blank.
+bool tab5_term_wake(void);
+void tab5_term_set_blank_timeout(uint32_t seconds);
+uint32_t tab5_term_get_blank_timeout(void);
 
 // Called from the keyboard task when the BOOT button is pressed.
 void tab5_boot_button_pressed(void);

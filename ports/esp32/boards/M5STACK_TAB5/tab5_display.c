@@ -384,7 +384,8 @@ esp_err_t tab5_display_init(uint16_t **fb) {
     // Backlight fully on. It can be dimmed later with machine.PWM(Pin(22)).
     gpio_config_t bl = {
         .pin_bit_mask = 1ULL << TAB5_LCD_BACKLIGHT_GPIO,
-        .mode = GPIO_MODE_OUTPUT,
+        // Input too, so that the screen blanker can read the level back.
+        .mode = GPIO_MODE_INPUT_OUTPUT,
     };
     gpio_config(&bl);
     gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 1);

@@ -163,6 +163,10 @@ static void handle_event(const uint8_t *buf, size_t len) {
     unsigned slot = event_log_next++ % EVENT_LOG_LEN;
     memcpy(event_log[slot].buf, buf, len);
     event_log[slot].len = len;
+    if (tab5_term_wake()) {
+        // The key that wakes up a blank screen isn't typed.
+        return;
+    }
 
     uint8_t mod = buf[0];
     const uint8_t *chars = buf + 1;

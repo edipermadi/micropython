@@ -83,6 +83,21 @@ static mp_obj_t tab5_size(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(tab5_size_obj, tab5_size);
 
+// tab5.blank_after([seconds]): get, or set how long the screen stays on with
+// no output and no keys pressed. 0 keeps it on.
+static mp_obj_t tab5_blank_after(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return mp_obj_new_int_from_uint(tab5_term_get_blank_timeout());
+    }
+    mp_int_t s = mp_obj_get_int(args[0]);
+    if (s < 0 || s > 0x7fffffff / 1000) {
+        mp_raise_ValueError(NULL);
+    }
+    tab5_term_set_blank_timeout(s);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_blank_after_obj, 0, 1, tab5_blank_after);
+
 // tab5.panel() -> name of the detected panel controller
 static mp_obj_t tab5_panel(void) {
     return mp_obj_new_str_from_cstr(tab5_display_panel_name());
@@ -215,6 +230,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_clear), MP_ROM_PTR(&tab5_clear_obj) },
     { MP_ROM_QSTR(MP_QSTR_rotation), MP_ROM_PTR(&tab5_rotation_obj) },
     { MP_ROM_QSTR(MP_QSTR_size), MP_ROM_PTR(&tab5_size_obj) },
+    { MP_ROM_QSTR(MP_QSTR_blank_after), MP_ROM_PTR(&tab5_blank_after_obj) },
     { MP_ROM_QSTR(MP_QSTR_panel), MP_ROM_PTR(&tab5_panel_obj) },
     { MP_ROM_QSTR(MP_QSTR_poweroff), MP_ROM_PTR(&tab5_poweroff_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard), MP_ROM_PTR(&tab5_keyboard_obj) },

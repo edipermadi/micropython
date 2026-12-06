@@ -41,6 +41,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_task.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -62,6 +63,7 @@
 
 #define FRAME_MS        (20)
 #define BLINK_MS        (500)
+#define BLANK_S_DEFAULT (300) // switch the screen off after 5 idle minutes
 
 #define DEFAULT_FG      (7)
 #define DEFAULT_BG      (0)
@@ -156,6 +158,9 @@ static struct {
     bool enabled;
     bool paused;       // someone else (the camera preview) owns the screen
     bool force_redraw; // repaint everything on the next frame
+    bool blanked;      // idle: backlight off and frame buffer black
+    bool wake;         // a key was pressed: count as activity
+    uint32_t blank_s;  // idle seconds before blanking, 0 for never
     int rotation;
     int cols, rows;
     // Text grid, rows * cols cells (see cell_t).
@@ -654,6 +659,22 @@ static void render_task(void *arg) {
     }
 }
 
+// Blanking: the backlight goes off and the frame buffer black (in case the
+// backlight is driven by machine.PWM, which gpio_set_level can't override).
+// The backlight's level is restored on wake, so it stays off if Python had
+// switched it off. The caller holds term.lock.
+static TickType_t last_activity;
+static int backlight_level;
+
+static void blank(void) {
+    term.blanked = true;
+    backlight_level = gpio_get_level(TAB5_LCD_BACKLIGHT_GPIO);
+    gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 0);
+    memset(term.fb, 0, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t));
+    esp_cache_msync(term.fb, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t),
+        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+
 static void render_pass(void) {
     TickType_t now = xTaskGetTickCount();
     bool blink_changed = false;
@@ -664,9 +685,27 @@ static void render_pass(void) {
     }
 
     xSemaphoreTake(term.lock, portMAX_DELAY);
-    if (!term.enabled || term.paused
+    // Output, a key, or someone else using the screen counts as activity.
+    // On waking, the text is repainted before the backlight comes back on.
+    bool waking = false;
+    if (!term.enabled || term.paused || term.wake || term.generation != drawn_generation) {
+        term.wake = false;
+        last_activity = now;
+        if (term.blanked) {
+            term.blanked = false;
+            term.force_redraw = true;
+            waking = true;
+        }
+    } else if (!term.blanked && term.blank_s != 0
+               && now - last_activity >= (TickType_t)term.blank_s * configTICK_RATE_HZ) {
+        blank();
+    }
+    if (!term.enabled || term.paused || term.blanked
         || (term.generation == drawn_generation && !blink_changed && !term.force_redraw)) {
         xSemaphoreGive(term.lock);
+        if (waking) {
+            gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, backlight_level);
+        }
         return;
     }
     if (term.generation != drawn_generation) {
@@ -712,6 +751,9 @@ static void render_pass(void) {
         esp_cache_msync(term.fb + lo, (hi - lo + 1) * sizeof(uint16_t),
             ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     }
+    if (waking) {
+        gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, backlight_level);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -732,6 +774,7 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.cursor_visible = true;
     set_geometry(MICROPY_HW_TAB5_TERM_ROTATION);
     term.generation = 1;
+    term.blank_s = BLANK_S_DEFAULT;
     term.enabled = true;
     // Below the MicroPython task's priority would starve the display while
     // Python runs a busy loop, so run just above it; it sleeps between frames.
@@ -792,6 +835,33 @@ void tab5_term_pause(bool pause) {
         xSemaphoreTake(term.draw_lock, portMAX_DELAY);
         xSemaphoreGive(term.draw_lock);
     }
+}
+
+// A key was pressed on the Tab5 Keyboard. Returns true if the screen was
+// blank, in which case the key only wakes it up.
+bool tab5_term_wake(void) {
+    if (term.lock == NULL) {
+        return false;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    bool was_blank = term.blanked;
+    term.wake = true;
+    xSemaphoreGive(term.lock);
+    return was_blank;
+}
+
+void tab5_term_set_blank_timeout(uint32_t seconds) {
+    if (term.lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    term.blank_s = seconds;
+    term.wake = true; // restart the idle time
+    xSemaphoreGive(term.lock);
+}
+
+uint32_t tab5_term_get_blank_timeout(void) {
+    return term.blank_s;
 }
 
 uint16_t *tab5_term_framebuffer(void) {

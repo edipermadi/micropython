@@ -26,12 +26,17 @@ tab5.rotation(3)       # 0/2 portrait, 1/3 landscape (clears the screen)
 tab5.size()            # (cols, rows)
 tab5.clear()
 tab5.term(False)       # stop mirroring the REPL to the display
+tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
 tab5.panel()           # 'ILI9881C', 'ST7123' or 'ST7121'
 tab5.keyboard()        # keyboard firmware version, or None if not attached
 tab5.keyboard_leds((0, 0, 32), (32, 0, 0))   # the keyboard's two RGB LEDs
 tab5.keyboard_events() # last raw key events, eg [(0, b'enter')]
 tab5.poweroff()        # switch off, accessory 5V too (deep sleep while on USB)
 ```
+
+The screen switches off after 5 minutes with no output and no key presses.
+Any output or a key on the keyboard switches it back on; that key is not
+typed. It stays on while `tab5.term(False)` is set or the camera preview runs.
 
 Pressing the BOOT button (GPIO35) also powers off, whether the REPL is idle
 or a program is running.
