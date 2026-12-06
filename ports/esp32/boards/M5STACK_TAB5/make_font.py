@@ -73,6 +73,7 @@ def main():
     out.write("#define FONT_W          (%d)\n" % w)
     out.write("#define FONT_H          (%d)\n" % h)
     out.write("#define FONT_STRIDE     (%d) // bytes per glyph row\n" % stride)
+    out.write("#define FONT_BASELINE   (%d) // first pixel row below the baseline\n" % (asc - top))
     out.write("#define FONT_FIRST      (%d)\n" % FIRST)
     out.write("#define FONT_LAST       (%d)\n\n" % LAST)
     for name, images in (("regular", faces[0]), ("bold", faces[1])):

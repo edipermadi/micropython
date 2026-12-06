@@ -52,6 +52,9 @@
 // Anti-aliased glyphs from tab5_font.h (see make_font.py).
 #define CELL_W          (FONT_W)
 #define CELL_H          (FONT_H)
+// Underline: two pixel rows, starting two below the baseline.
+#define UNDERLINE_H     (2)
+#define UNDERLINE_Y     (FONT_BASELINE + 2 + UNDERLINE_H <= CELL_H ? FONT_BASELINE + 2 : CELL_H - UNDERLINE_H)
 #define CELLS_PORTRAIT  ((TAB5_LCD_H_RES / CELL_W) * (TAB5_LCD_V_RES / CELL_H))
 #define CELLS_LANDSCAPE ((TAB5_LCD_V_RES / CELL_W) * (TAB5_LCD_H_RES / CELL_H))
 #define CELLS_MAX       (CELLS_PORTRAIT > CELLS_LANDSCAPE ? CELLS_PORTRAIT : CELLS_LANDSCAPE)
@@ -61,20 +64,65 @@
 
 #define DEFAULT_FG      (7)
 #define DEFAULT_BG      (0)
-#define ATTR(fg, bg)    ((uint8_t)(((bg) << 4) | (fg)))
-#define CELL(ch, attr)  ((uint16_t)(((attr) << 8) | (ch)))
-#define CH_BOLD         (0x80)   // set in a cell's character byte for bold
-#define CELL_DIRTY      (0xffff) // never a valid cell, forces a redraw
 
-#define CSI_MAX_PARAMS  (4)
+// A cell is 32 bits: character (bits 0-6), bold (7), foreground colour index
+// (8-15), background colour index (16-23), underline (24).
+typedef uint32_t cell_t;
+#define CELL_BOLD       (1u << 7)
+#define CELL_UNDERLINE  (1u << 24)
+#define CELL_FG(c)      (((c) >> 8) & 0xff)
+#define CELL_BG(c)      (((c) >> 16) & 0xff)
+#define CELL_COLOURS(fg, bg) (((cell_t)(fg) << 8) | ((cell_t)(bg) << 16))
+#define CELL_DIRTY      (0xffffffffu) // never a valid cell, forces a redraw
+
+// Enough for several SGR attributes in one sequence, eg 1;4;38;2;r;g;b;48;5;n.
+#define CSI_MAX_PARAMS  (16)
 
 static const char *TAG = "tab5_term";
 
-// xterm's 16 colour palette, RGB565.
-static const uint16_t palette[16] = {
+// xterm's 256 colour palette, RGB565: the 16 basic colours here, the 6x6x6
+// colour cube and the grey ramp filled in by init_palette().
+static uint16_t palette[256] = {
     0x0000, 0xc000, 0x0600, 0xc600, 0x0018, 0xc018, 0x0618, 0xc618,
     0x7bef, 0xf800, 0x07e0, 0xffe0, 0x001f, 0xf81f, 0x07ff, 0xffff,
 };
+
+// Intensity of the six levels of each axis of xterm's colour cube.
+static const uint8_t cube_level[6] = { 0, 95, 135, 175, 215, 255 };
+
+static uint16_t rgb565(int r, int g, int b) {
+    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+static void init_palette(void) {
+    for (int i = 0; i < 216; i++) {
+        palette[16 + i] = rgb565(cube_level[i / 36], cube_level[(i / 6) % 6], cube_level[i % 6]);
+    }
+    for (int i = 0; i < 24; i++) {
+        int v = 8 + 10 * i;
+        palette[232 + i] = rgb565(v, v, v);
+    }
+}
+
+// Nearest palette entry to a 24-bit colour, for ESC[38;2;r;g;bm: the closer of
+// the best colour cube entry and the best grey.
+static uint8_t nearest_colour(int r, int g, int b) {
+    int idx[3], rgb[3] = { r, g, b };
+    for (int k = 0; k < 3; k++) {
+        int v = rgb[k];
+        idx[k] = v < 48 ? 0 : v < 115 ? 1 : (v - 35) / 40;
+    }
+    int cr = cube_level[idx[0]], cg = cube_level[idx[1]], cb = cube_level[idx[2]];
+    int cube_err = (cr - r) * (cr - r) + (cg - g) * (cg - g) + (cb - b) * (cb - b);
+    int avg = (r + g + b) / 3;
+    int gi = avg > 238 ? 23 : (avg < 8 ? 0 : (avg - 3) / 10);
+    int gv = 8 + 10 * gi;
+    int grey_err = (gv - r) * (gv - r) + (gv - g) * (gv - g) + (gv - b) * (gv - b);
+    if (grey_err < cube_err) {
+        return 232 + gi;
+    }
+    return 16 + 36 * idx[0] + 6 * idx[1] + idx[2];
+}
 
 typedef enum {
     ST_NORMAL,
@@ -88,15 +136,15 @@ static struct {
     bool enabled;
     int rotation;
     int cols, rows;
-    // Text grid, rows * cols cells of (attr << 8 | bold << 7 | char).
-    uint16_t *cells;
+    // Text grid, rows * cols cells (see cell_t).
+    cell_t *cells;
     // What is currently on screen, and a snapshot taken by the render task.
-    uint16_t *shown;
-    uint16_t *snap;
+    cell_t *shown;
+    cell_t *snap;
     int cx, cy;          // cursor; cx == cols means a wrap is pending
     int saved_cx, saved_cy;
     uint8_t fg, bg;
-    bool bold, reverse;
+    bool bold, underline, reverse;
     bool cursor_visible;
     parse_state_t state;
     int params[CSI_MAX_PARAMS];
@@ -108,19 +156,21 @@ static struct {
 // ---------------------------------------------------------------------------
 // Grid operations; the caller holds term.lock.
 
-static uint8_t cur_attr(void) {
-    uint8_t fg = term.fg, bg = term.bg;
-    if (term.reverse) {
-        uint8_t t = fg;
-        fg = bg;
-        bg = t;
+// Colours and flags for newly written characters.
+static cell_t cur_attr(void) {
+    cell_t a = term.reverse ? CELL_COLOURS(term.bg, term.fg) : CELL_COLOURS(term.fg, term.bg);
+    if (term.bold) {
+        a |= CELL_BOLD;
     }
-    return ATTR(fg, bg);
+    if (term.underline) {
+        a |= CELL_UNDERLINE;
+    }
+    return a;
 }
 
 static void fill_cells(int from, int to) {
     // Erased cells take the current background colour, as on a VT100.
-    uint16_t blank = CELL(' ', ATTR(DEFAULT_FG, term.reverse ? term.fg : term.bg));
+    cell_t blank = ' ' | CELL_COLOURS(DEFAULT_FG, term.reverse ? term.fg : term.bg);
     for (int i = from; i < to; i++) {
         term.cells[i] = blank;
     }
@@ -128,7 +178,7 @@ static void fill_cells(int from, int to) {
 
 static void scroll_up(void) {
     int n = term.cols * (term.rows - 1);
-    memmove(term.cells, term.cells + term.cols, n * sizeof(uint16_t));
+    memmove(term.cells, term.cells + term.cols, n * sizeof(cell_t));
     fill_cells(n, n + term.cols);
 }
 
@@ -144,7 +194,7 @@ static void put_char(uint8_t c) {
         term.cx = 0;
         line_feed();
     }
-    term.cells[term.cy * term.cols + term.cx] = CELL(c | (term.bold ? CH_BOLD : 0), cur_attr());
+    term.cells[term.cy * term.cols + term.cx] = (c & 0x7f) | cur_attr();
     term.cx++;
 }
 
@@ -168,7 +218,7 @@ static void reset_state(void) {
     term.saved_cx = term.saved_cy = 0;
     term.fg = DEFAULT_FG;
     term.bg = DEFAULT_BG;
-    term.bold = term.reverse = false;
+    term.bold = term.underline = term.reverse = false;
     term.state = ST_NORMAL;
     fill_cells(0, term.cols * term.rows);
 }
@@ -192,11 +242,36 @@ static void sgr(void) {
         if (p == 0) {
             term.fg = DEFAULT_FG;
             term.bg = DEFAULT_BG;
-            term.bold = term.reverse = false;
+            term.bold = term.underline = term.reverse = false;
         } else if (p == 1) {
             term.bold = true;
         } else if (p == 22) {
             term.bold = false;
+        } else if (p == 4 || p == 21) {
+            // 21 is double underline; drawn as a single one.
+            term.underline = true;
+        } else if (p == 24) {
+            term.underline = false;
+        } else if (p == 38 || p == 48) {
+            // Extended colour: 38;5;n / 48;5;n (256 colours) or
+            // 38;2;r;g;b / 48;2;r;g;b (24-bit, mapped to the nearest of those).
+            int colour = -1;
+            if (i + 2 < term.nparams && term.params[i + 1] == 5) {
+                colour = term.params[i + 2] & 0xff;
+                i += 2;
+            } else if (i + 4 < term.nparams && term.params[i + 1] == 2) {
+                int r = term.params[i + 2], g = term.params[i + 3], b = term.params[i + 4];
+                colour = nearest_colour(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
+                i += 4;
+            } else {
+                // Malformed; the rest of the parameters are its arguments.
+                break;
+            }
+            if (p == 38) {
+                term.fg = colour;
+            } else {
+                term.bg = colour;
+            }
         } else if (p == 7) {
             term.reverse = true;
         } else if (p == 27) {
@@ -372,7 +447,7 @@ static void feed(uint8_t c) {
 // ---------------------------------------------------------------------------
 // Rendering, done by the render task only.
 
-static void draw_cell(int col, int row, uint16_t cell, intptr_t *lo, intptr_t *hi) {
+static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi) {
     // Frame buffer index of logical pixel (x, y) is base + x * dx + y * dy.
     const int W = TAB5_LCD_H_RES, H = TAB5_LCD_V_RES;
     intptr_t base, dx, dy;
@@ -398,9 +473,9 @@ static void draw_cell(int col, int row, uint16_t cell, intptr_t *lo, intptr_t *h
             dy = 1;
             break;
     }
-    bool bold = cell & CH_BOLD;
+    bool bold = cell & CELL_BOLD;
+    bool underline = cell & CELL_UNDERLINE;
     uint8_t ch = cell & 0x7f;
-    uint8_t attr = cell >> 8;
     if (ch < FONT_FIRST || ch > FONT_LAST) {
         ch = '?';
     }
@@ -408,8 +483,8 @@ static void draw_cell(int col, int row, uint16_t cell, intptr_t *lo, intptr_t *h
 
     // Blend the foreground over the background for each of the 16 coverage
     // levels, per RGB565 channel.
-    uint16_t fg = palette[attr & 0x0f];
-    uint16_t bg = palette[attr >> 4];
+    uint16_t fg = palette[CELL_FG(cell)];
+    uint16_t bg = palette[CELL_BG(cell)];
     uint16_t lut[16];
     int fr = fg >> 11, fgn = (fg >> 5) & 0x3f, fb_ = fg & 0x1f;
     int br = bg >> 11, bgn = (bg >> 5) & 0x3f, bb = bg & 0x1f;
@@ -426,6 +501,12 @@ static void draw_cell(int col, int row, uint16_t cell, intptr_t *lo, intptr_t *h
     for (int y = 0; y < CELL_H; y++) {
         const uint8_t *src = glyph + y * FONT_STRIDE;
         intptr_t idx = base + (intptr_t)x0 * dx + (intptr_t)(y0 + y) * dy;
+        if (underline && y >= UNDERLINE_Y && y < UNDERLINE_Y + UNDERLINE_H) {
+            for (int x = 0; x < CELL_W; x++, idx += dx) {
+                fb[idx] = fg;
+            }
+            continue;
+        }
         for (int x = 0; x < CELL_W; x++, idx += dx) {
             uint8_t b = src[x >> 1];
             fb[idx] = lut[(x & 1) ? (b & 0x0f) : (b >> 4)];
@@ -479,7 +560,7 @@ static void render_task(void *arg) {
         drawn_generation = term.generation;
         int n = term.cols * term.rows;
         int cols = term.cols;
-        memcpy(term.snap, term.cells, n * sizeof(uint16_t));
+        memcpy(term.snap, term.cells, n * sizeof(cell_t));
         int cursor = -1;
         if (term.cursor_visible && blink_on) {
             int cx = term.cx < term.cols ? term.cx : term.cols - 1;
@@ -498,9 +579,8 @@ static void render_task(void *arg) {
 
         // The cursor is drawn as the cell with its colours swapped.
         if (cursor >= 0) {
-            uint16_t c = term.snap[cursor];
-            uint8_t a = c >> 8;
-            term.snap[cursor] = CELL(c & 0xff, (uint8_t)((a << 4) | (a >> 4)));
+            cell_t c = term.snap[cursor];
+            term.snap[cursor] = (c & ~CELL_COLOURS(0xff, 0xff)) | CELL_COLOURS(CELL_BG(c), CELL_FG(c));
         }
 
         intptr_t lo = INTPTR_MAX, hi = -1;
@@ -521,14 +601,15 @@ static void render_task(void *arg) {
 // Public API.
 
 esp_err_t tab5_term_init(uint16_t *fb) {
-    term.cells = heap_caps_malloc(CELLS_MAX * sizeof(uint16_t), MALLOC_CAP_8BIT);
-    term.shown = heap_caps_malloc(CELLS_MAX * sizeof(uint16_t), MALLOC_CAP_8BIT);
-    term.snap = heap_caps_malloc(CELLS_MAX * sizeof(uint16_t), MALLOC_CAP_8BIT);
+    term.cells = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
+    term.shown = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
+    term.snap = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.lock = xSemaphoreCreateMutex();
     if (!term.cells || !term.shown || !term.snap || !term.lock) {
         ESP_LOGE(TAG, "out of memory");
         return ESP_ERR_NO_MEM;
     }
+    init_palette();
     term.fb = fb;
     term.cursor_visible = true;
     set_geometry(MICROPY_HW_TAB5_TERM_ROTATION);

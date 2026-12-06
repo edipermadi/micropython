@@ -6,6 +6,7 @@
 #define FONT_W          (12)
 #define FONT_H          (23)
 #define FONT_STRIDE     (6) // bytes per glyph row
+#define FONT_BASELINE   (17) // first pixel row below the baseline
 #define FONT_FIRST      (32)
 #define FONT_LAST       (126)
 
