@@ -69,6 +69,7 @@ void tab5_term_tx_strn(const char *str, size_t len);
 void tab5_term_clear(void);
 void tab5_term_clear_keep_line(void);
 void tab5_term_set_enabled(bool enabled);
+bool tab5_term_get_enabled(void);
 // Rotation 0..3 in steps of 90 degrees; clears the screen.
 void tab5_term_set_rotation(int rotation);
 int tab5_term_get_rotation(void);

@@ -175,6 +175,11 @@ static struct {
     cell_t *snap;
     int cx, cy;          // cursor; cx == cols means a wrap is pending
     int saved_cx, saved_cy;
+    int top, bottom;     // scroll region, rows top..bottom inclusive
+    // Alternate screen (ESC[?1049h): the main screen is kept here meanwhile.
+    cell_t *alt;
+    bool alt_active;
+    int alt_cx, alt_cy;
     uint8_t fg, bg;
     bool bold, italic, underline, dim, reverse;
     bool cursor_visible;
@@ -219,17 +224,68 @@ static void fill_cells(int from, int to) {
     }
 }
 
-static void scroll_up(void) {
-    int n = term.cols * (term.rows - 1);
-    memmove(term.cells, term.cells + term.cols, n * sizeof(cell_t));
-    fill_cells(n, n + term.cols);
+// Scroll rows top..bottom (inclusive) up or down by n, blanking the rows
+// that come in.
+static void scroll_rows_up(int top, int bottom, int n) {
+    int h = bottom - top + 1;
+    n = n > h ? h : n;
+    if (n <= 0) {
+        return;
+    }
+    cell_t *base = term.cells + top * term.cols;
+    memmove(base, base + n * term.cols, (h - n) * term.cols * sizeof(cell_t));
+    fill_cells((bottom + 1 - n) * term.cols, (bottom + 1) * term.cols);
 }
 
-static void line_feed(void) {
-    if (++term.cy >= term.rows) {
-        term.cy = term.rows - 1;
-        scroll_up();
+static void scroll_rows_down(int top, int bottom, int n) {
+    int h = bottom - top + 1;
+    n = n > h ? h : n;
+    if (n <= 0) {
+        return;
     }
+    cell_t *base = term.cells + top * term.cols;
+    memmove(base + n * term.cols, base, (h - n) * term.cols * sizeof(cell_t));
+    fill_cells(top * term.cols, (top + n) * term.cols);
+}
+
+// Down a line, scrolling the scroll region when at its bottom.
+static void line_feed(void) {
+    if (term.cy == term.bottom) {
+        scroll_rows_up(term.top, term.bottom, 1);
+    } else if (term.cy < term.rows - 1) {
+        term.cy++;
+    }
+}
+
+// Up a line (ESC M), scrolling the region down when at its top.
+static void reverse_index(void) {
+    if (term.cy == term.top) {
+        scroll_rows_down(term.top, term.bottom, 1);
+    } else if (term.cy > 0) {
+        term.cy--;
+    }
+}
+
+// Switch to or from the alternate screen. The main screen and its cursor
+// are kept while the alternate one, which starts blank, is in use.
+static void alt_screen(bool on) {
+    if (on == term.alt_active || term.alt == NULL) {
+        return;
+    }
+    int n = term.cols * term.rows;
+    if (on) {
+        memcpy(term.alt, term.cells, n * sizeof(cell_t));
+        term.alt_cx = term.cx;
+        term.alt_cy = term.cy;
+        fill_cells(0, n);
+    } else {
+        memcpy(term.cells, term.alt, n * sizeof(cell_t));
+        term.cx = term.alt_cx;
+        term.cy = term.alt_cy;
+    }
+    term.alt_active = on;
+    term.top = 0;
+    term.bottom = term.rows - 1;
 }
 
 static void put_glyph(uint16_t glyph) {
@@ -286,6 +342,9 @@ static void clamp_cursor(void) {
 static void reset_state(void) {
     term.cx = term.cy = 0;
     term.saved_cx = term.saved_cy = 0;
+    term.top = 0;
+    term.bottom = term.rows - 1;
+    term.alt_active = false;
     term.fg = DEFAULT_FG;
     term.bg = DEFAULT_BG;
     term.bold = term.italic = term.underline = term.dim = term.reverse = false;
@@ -377,12 +436,18 @@ static void csi_dispatch(uint8_t c) {
     int n = p0 > 0 ? p0 : 1;
     int cur = term.cy * term.cols + (term.cx < term.cols ? term.cx : term.cols - 1);
     if (term.csi_private) {
-        // DEC private modes; only cursor visibility is honoured.
-        if (p0 == 25 && (c == 'h' || c == 'l')) {
-            term.cursor_visible = c == 'h';
+        // DEC private modes: cursor visibility and the alternate screen.
+        if (c == 'h' || c == 'l') {
+            if (p0 == 25) {
+                term.cursor_visible = c == 'h';
+            } else if (p0 == 47 || p0 == 1047 || p0 == 1049) {
+                alt_screen(c == 'h');
+            }
         }
         return;
     }
+    int col = term.cx < term.cols ? term.cx : term.cols - 1;
+    int line = term.cy * term.cols;
     switch (c) {
         case 'A':
             term.cy -= n;
@@ -402,10 +467,65 @@ static void csi_dispatch(uint8_t c) {
             term.cx -= n;
             clamp_cursor();
             break;
+        case 'E': // next / previous line
+        case 'F':
+            term.cy += c == 'E' ? n : -n;
+            term.cx = 0;
+            clamp_cursor();
+            break;
         case 'G':
             term.cx = n - 1;
             clamp_cursor();
             break;
+        case 'd': // line, absolute
+            term.cy = n - 1;
+            clamp_cursor();
+            break;
+        case 'r': // scroll region; the cursor goes home
+            p0 = p0 > 0 ? p0 - 1 : 0;
+            p1 = p1 > 0 && p1 <= term.rows ? p1 - 1 : term.rows - 1;
+            if (p0 < p1) {
+                term.top = p0;
+                term.bottom = p1;
+            }
+            term.cx = term.cy = 0;
+            break;
+        case 'S': // scroll the region up / down
+            scroll_rows_up(term.top, term.bottom, n);
+            break;
+        case 'T':
+            scroll_rows_down(term.top, term.bottom, n);
+            break;
+        case 'L': // insert / delete lines at the cursor, within the region
+        case 'M':
+            if (term.cy >= term.top && term.cy <= term.bottom) {
+                if (c == 'L') {
+                    scroll_rows_down(term.cy, term.bottom, n);
+                } else {
+                    scroll_rows_up(term.cy, term.bottom, n);
+                }
+                term.cx = 0;
+            }
+            break;
+        case '@': // insert / delete characters at the cursor
+        case 'P': {
+            int rest = term.cols - col;
+            n = n > rest ? rest : n;
+            cell_t *at = term.cells + line + col;
+            if (c == '@') {
+                memmove(at + n, at, (rest - n) * sizeof(cell_t));
+                fill_cells(line + col, line + col + n);
+            } else {
+                memmove(at, at + n, (rest - n) * sizeof(cell_t));
+                fill_cells(line + term.cols - n, line + term.cols);
+            }
+            break;
+        }
+        case 'X': { // erase characters
+            int end = line + col + n;
+            fill_cells(line + col, end > line + term.cols ? line + term.cols : end);
+            break;
+        }
         case 'H':
         case 'f':
             term.cy = (p0 > 0 ? p0 : 1) - 1;
@@ -422,7 +542,6 @@ static void csi_dispatch(uint8_t c) {
             }
             break;
         case 'K': {
-            int line = term.cy * term.cols;
             if (p0 == 0) {
                 fill_cells(cur, line + term.cols);
             } else if (p0 == 1) {
@@ -510,6 +629,13 @@ static void feed(uint8_t c) {
             } else if (c == '8') {
                 term.cx = term.saved_cx;
                 term.cy = term.saved_cy;
+            } else if (c == 'M') {
+                reverse_index();
+            } else if (c == 'D') {
+                line_feed();
+            } else if (c == 'E') {
+                term.cx = 0;
+                line_feed();
             } else if (c == 'c') {
                 reset_state();
             } else if (c == '(' || c == ')') {
@@ -777,6 +903,7 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.cells = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.shown = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.snap = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
+    term.alt = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.lock = xSemaphoreCreateMutex();
     term.draw_lock = xSemaphoreCreateMutex();
     if (!term.cells || !term.shown || !term.snap || !term.lock || !term.draw_lock) {
@@ -835,6 +962,10 @@ void tab5_term_clear_keep_line(void) {
     fill_cells(term.cols, term.cols * term.rows);
     term.generation++;
     xSemaphoreGive(term.lock);
+}
+
+bool tab5_term_get_enabled(void) {
+    return term.enabled;
 }
 
 void tab5_term_set_enabled(bool enabled) {

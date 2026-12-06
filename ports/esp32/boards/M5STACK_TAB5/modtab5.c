@@ -45,12 +45,15 @@ void tab5_board_startup(void) {
     tab5_kbd_init();
 }
 
-// tab5.term(enable)
-static mp_obj_t tab5_term(mp_obj_t enable) {
-    tab5_term_set_enabled(mp_obj_is_true(enable));
+// tab5.term([enable]): get, or set whether the REPL is shown on the display.
+static mp_obj_t tab5_term(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return mp_obj_new_bool(tab5_term_get_enabled());
+    }
+    tab5_term_set_enabled(mp_obj_is_true(args[0]));
     return mp_const_none;
 }
-static MP_DEFINE_CONST_FUN_OBJ_1(tab5_term_obj, tab5_term);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_term_obj, 0, 1, tab5_term);
 
 // tab5.clear()
 static mp_obj_t tab5_clear(void) {

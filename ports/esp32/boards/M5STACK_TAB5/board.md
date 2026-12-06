@@ -11,8 +11,10 @@ goes to both, and input is accepted from both.
 - All three panels the Tab5 has shipped with (ILI9881C, ST7123, ST7121) are
   detected at start-up. `tab5.panel()` returns the one found.
 - Text is drawn in Meslo LG S (anti-aliased, with a bold face), 106x31
-  characters in landscape and 60x55 in portrait. It
-  understands the VT100 sequences the REPL uses, plus colours (`ESC[...m`).
+  characters in landscape and 60x55 in portrait. It understands the
+  VT100/xterm sequences full-screen programs need: cursor movement, erasing,
+  colours and attributes (`ESC[...m`), scroll regions, inserting and deleting
+  lines and characters, and the alternate screen (`ESC[?1049h`).
 - Ctrl+letter on the keyboard sends the control character, so Ctrl-C
   interrupts a running program, Ctrl-D soft-resets and Ctrl-E enters paste mode.
   Alt sends an ESC prefix.
@@ -25,7 +27,7 @@ import tab5
 tab5.rotation(3)       # 0/2 portrait, 1/3 landscape (clears the screen)
 tab5.size()            # (cols, rows)
 tab5.clear()
-tab5.term(False)       # stop mirroring the REPL to the display
+tab5.term(False)       # stop mirroring the REPL to the display (tab5.term() tells)
 tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
 tab5.status()          # show the status bar (as Ctrl+Alt+S); returns its text
 tab5.battery()         # (percent, volts, mA), mA > 0 while charging
@@ -53,6 +55,30 @@ panel) or 10 (ST7123/ST7121 panels), in pixels of the screen as
 `tab5.rotation()` has turned it, so (0, 0) is the top-left corner of the text.
 It reads the controller each time it is called (about 0.3 ms), so poll it, or
 wait for the touch interrupt with `machine.Pin(23).irq(...)`.
+
+`curses` (frozen Python) is the commonly used part of CPython's curses module,
+for text-mode programs that work on the Tab5's screen and keyboard, and on a
+terminal over USB, at the same time:
+
+```python
+import curses
+
+def main(stdscr):
+    curses.init_pair(1, curses.COLOR_YELLOW, curses.COLOR_BLUE)
+    stdscr.box()
+    stdscr.addstr(1, 2, "Hello", curses.color_pair(1) | curses.A_BOLD)
+    stdscr.getch()      # refreshes the screen, then waits for a key
+
+curses.wrapper(main)
+```
+
+Windows, subwindows and pads, colour pairs (256 colours), attributes, line
+drawing (`ACS_*`), scrolling, and keys (`KEY_UP`, `KEY_F(1)`...; `getch()`,
+`getkey()`, `get_wch()`, `getstr()`, `nodelay()`, `timeout()`) are there.
+The screen size is `tab5.size()` while the REPL is on the display, otherwise
+it is asked from the terminal. Ctrl-C still raises KeyboardInterrupt, unless
+`curses.raw()` is on. Not there: terminfo, the mouse, `curses.panel` and
+`curses.textpad`; `getch()` returns non-ASCII keys as their UTF-8 bytes.
 
 Pressing the BOOT button (GPIO35) also powers off, whether the REPL is idle
 or a program is running.
