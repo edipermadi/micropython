@@ -334,11 +334,24 @@ static bool gc_try_add_heap(size_t failed_alloc) {
     // 'needed' is the size of a heap large enough to hold failed_alloc, with
     // the additional metadata overheads as calculated in gc_setup_area().
     //
-    // Rather than reproduce all of that logic here, we approximate that adding
-    // (13/512) is enough overhead for sufficiently large heap areas (the
-    // overhead converges to 3/128, but there's some fixed overhead and some
-    // rounding up of partial block sizes).
-    size_t needed = failed_alloc + MAX(2048, failed_alloc * 13 / 512);
+    // Rather than reproduce all of that logic here, we approximate it: each
+    // block needs 2 bits in the ATB plus 1 bit in each of the FTB, WTB and STB
+    // that are enabled, so the overhead converges to that many bits per block,
+    // and an extra 1/512 covers the fixed overhead and the rounding up of
+    // partial block sizes.
+    const size_t table_bits_per_block = 2
+        #if MICROPY_ENABLE_FINALISER
+        + 1
+        #endif
+        #if MICROPY_PY_WEAKREF
+        + 1
+        #endif
+        #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+        + 1
+        #endif
+    ;
+    size_t needed = failed_alloc + MAX(2048,
+        failed_alloc / (BYTES_PER_BLOCK * MP_BITS_PER_BYTE) * table_bits_per_block + failed_alloc / 512);
 
     size_t avail = gc_get_max_new_split();
 

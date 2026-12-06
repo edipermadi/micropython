@@ -24,7 +24,8 @@
  * THE SOFTWARE.
  */
 
-// The tab5 module: control of the on-screen terminal and the keyboard.
+// The tab5 module: control of the on-screen terminal and the keyboard, and
+// the tab5.camera submodule (tab5_camera.c).
 
 #include "py/runtime.h"
 #include "py/mperrno.h"
@@ -219,6 +220,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_keyboard), MP_ROM_PTR(&tab5_keyboard_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_events), MP_ROM_PTR(&tab5_keyboard_events_obj) },
     { MP_ROM_QSTR(MP_QSTR_keyboard_leds), MP_ROM_PTR(&tab5_keyboard_leds_obj) },
+    { MP_ROM_QSTR(MP_QSTR_camera), MP_ROM_PTR(&tab5_camera_module) },
 };
 static MP_DEFINE_CONST_DICT(tab5_module_globals, tab5_module_globals_table);
 

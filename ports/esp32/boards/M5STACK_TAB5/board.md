@@ -1,6 +1,7 @@
 The M5Stack Tab5 is an ESP32-P4 (chip revision v1.x) tablet with a 5" 720x1280
 MIPI-DSI touch display, 16MiB flash, 32MiB PSRAM, an ESP32-C6 for Wi-Fi 6 and
-BLE (via ESP-Hosted over SDIO), a microSD slot and audio codecs.
+BLE (via ESP-Hosted over SDIO), a microSD slot, a 2MP camera, a speaker,
+a headphone jack and two microphones.
 
 This firmware shows the MicroPython REPL on the display and takes input from
 the Tab5 Keyboard accessory (A164) on Ext.Port1, so the Tab5 can be used
@@ -45,6 +46,46 @@ from machine import Pin, PWM
 bl = PWM(Pin(22), freq=5000, duty_u16=20000)
 ```
 
+Audio (the `tab5audio` module, frozen Python): the ES8388 codec drives the
+speaker and the headphone jack, and the ES7210 records from the two
+microphones. Both are I2S slaves on I2S 0; play and record can't run at the
+same time.
+
+```python
+import tab5audio
+tab5audio.play_wav('/sd/song.wav', volume=60)  # 16-bit PCM, mono or stereo
+tab5audio.volume(40)                           # 0 .. 100
+tab5audio.headphones()                         # True while plugged in
+tab5audio.record_wav('/sd/memo.wav', 5)        # seconds, 16 kHz mono
+tab5audio.mic_gain(24)                         # dB, 0 .. 37.5
+```
+
+The speaker is switched off while headphones are plugged in.
+`tab5audio.output(rate, channels)` and `tab5audio.mic_input(rate, channels)`
+return a set-up `machine.I2S` for streaming samples directly.
+
+Camera (`tab5.camera`): the SC202CS sensor's 1280x720 pictures at
+30 frames per second go through the P4's ISP (demosaic, white balance, gamma)
+into PSRAM. Exposure and white balance adjust automatically.
+
+```python
+from tab5 import camera
+camera.save('/sd/photo.jpg', 90)    # 1280x720 JPEG; returns its size
+jpg = camera.jpeg(80)               # the same, as bytes
+px = camera.frame(320, 240)         # RGB565 pixels (like framebuf.RGB565)
+camera.frame(160, 120, buf=px)      # into an existing buffer
+camera.preview()                    # on screen until a key or Ctrl-C
+camera.preview(True)                # mirrored, like a selfie camera
+camera.exposure(400); camera.gain(2.0)   # manual (lines, 1..32x)
+camera.white_balance((1.8, 1.5))    # manual red and blue gains
+camera.auto(exposure=True, white_balance=True)
+camera.deinit()                     # stop and free the ~5.5MB of frames
+```
+
+`frame()` scales the picture to any size up to 1280x720, cropping the middle
+if the aspect ratio isn't 16:9. The camera starts on first use and keeps
+running (about 30 frames per second into PSRAM) until `camera.deinit()`.
+
 Pins and buses used by the firmware:
 
 - System I2C (SDA 31, SCL 32): used during start-up to power the board through
@@ -54,6 +95,10 @@ Pins and buses used by the firmware:
   free for `machine.I2C`.
 - ESP32-C6: SDIO slot 1 (CLK 12, CMD 13, D0-D3 11, 10, 9, 8), reset on GPIO15.
 - microSD: SDMMC slot 0 (`machine.SDCard()` defaults).
+- Audio: I2S 0 (MCLK 30, BCLK 27, LRCK 29, DOUT 26, DIN 28); ES8388 at 0x10
+  and ES7210 at 0x40 on the system I2C bus.
+- Camera: MIPI-CSI (1 lane), 24MHz clock out on GPIO36, SC202CS at 0x36 on
+  the system I2C bus.
 
 This build is for ESP32-P4 revision v1.x chips, as fitted to the Tab5 it was
 developed on. `esptool chip-id` shows the revision of yours.

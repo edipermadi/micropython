@@ -151,8 +151,11 @@ typedef enum {
 
 static struct {
     SemaphoreHandle_t lock;
+    SemaphoreHandle_t draw_lock; // held by the render task while it draws
     uint16_t *fb;
     bool enabled;
+    bool paused;       // someone else (the camera preview) owns the screen
+    bool force_redraw; // repaint everything on the next frame
     int rotation;
     int cols, rows;
     // Text grid, rows * cols cells (see cell_t).
@@ -634,70 +637,80 @@ static void draw_cell(int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi)
     }
 }
 
-static void render_task(void *arg) {
-    uint32_t drawn_generation = 0;
-    int drawn_rotation = -1;
-    bool blink_on = true;
-    TickType_t last_blink = xTaskGetTickCount();
+static uint32_t drawn_generation = 0;
+static int drawn_rotation = -1;
+static bool blink_on = true;
+static TickType_t last_blink;
 
+static void render_pass(void);
+
+static void render_task(void *arg) {
+    last_blink = xTaskGetTickCount();
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(FRAME_MS));
+        xSemaphoreTake(term.draw_lock, portMAX_DELAY);
+        render_pass();
+        xSemaphoreGive(term.draw_lock);
+    }
+}
 
-        TickType_t now = xTaskGetTickCount();
-        bool blink_changed = false;
-        if (now - last_blink >= pdMS_TO_TICKS(BLINK_MS)) {
-            last_blink = now;
-            blink_on = !blink_on;
-            blink_changed = true;
-        }
+static void render_pass(void) {
+    TickType_t now = xTaskGetTickCount();
+    bool blink_changed = false;
+    if (now - last_blink >= pdMS_TO_TICKS(BLINK_MS)) {
+        last_blink = now;
+        blink_on = !blink_on;
+        blink_changed = true;
+    }
 
-        xSemaphoreTake(term.lock, portMAX_DELAY);
-        if (!term.enabled || (term.generation == drawn_generation && !blink_changed)) {
-            xSemaphoreGive(term.lock);
-            continue;
-        }
-        if (term.generation != drawn_generation) {
-            // Keep the cursor steady while output is arriving.
-            blink_on = true;
-            last_blink = now;
-        }
-        drawn_generation = term.generation;
-        int n = term.cols * term.rows;
-        int cols = term.cols;
-        memcpy(term.snap, term.cells, n * sizeof(cell_t));
-        int cursor = -1;
-        if (term.cursor_visible && blink_on) {
-            int cx = term.cx < term.cols ? term.cx : term.cols - 1;
-            cursor = term.cy * term.cols + cx;
-        }
-        if (term.rotation != drawn_rotation) {
-            drawn_rotation = term.rotation;
-            memset(term.fb, 0, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t));
-            for (int i = 0; i < CELLS_MAX; i++) {
-                term.shown[i] = CELL_DIRTY;
-            }
-            esp_cache_msync(term.fb, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t),
-                ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-        }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    if (!term.enabled || term.paused
+        || (term.generation == drawn_generation && !blink_changed && !term.force_redraw)) {
         xSemaphoreGive(term.lock);
+        return;
+    }
+    if (term.generation != drawn_generation) {
+        // Keep the cursor steady while output is arriving.
+        blink_on = true;
+        last_blink = now;
+    }
+    drawn_generation = term.generation;
+    int n = term.cols * term.rows;
+    int cols = term.cols;
+    memcpy(term.snap, term.cells, n * sizeof(cell_t));
+    int cursor = -1;
+    if (term.cursor_visible && blink_on) {
+        int cx = term.cx < term.cols ? term.cx : term.cols - 1;
+        cursor = term.cy * term.cols + cx;
+    }
+    if (term.rotation != drawn_rotation || term.force_redraw) {
+        drawn_rotation = term.rotation;
+        term.force_redraw = false;
+        memset(term.fb, 0, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t));
+        for (int i = 0; i < CELLS_MAX; i++) {
+            term.shown[i] = CELL_DIRTY;
+        }
+        esp_cache_msync(term.fb, TAB5_LCD_H_RES * TAB5_LCD_V_RES * sizeof(uint16_t),
+            ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    }
+    xSemaphoreGive(term.lock);
 
-        // The cursor is drawn as the cell with its colours swapped.
-        if (cursor >= 0) {
-            cell_t c = term.snap[cursor];
-            term.snap[cursor] = (c & ~CELL_COLOURS(0xff, 0xff)) | CELL_COLOURS(CELL_BG(c), CELL_FG(c));
-        }
+    // The cursor is drawn as the cell with its colours swapped.
+    if (cursor >= 0) {
+        cell_t c = term.snap[cursor];
+        term.snap[cursor] = (c & ~CELL_COLOURS(0xff, 0xff)) | CELL_COLOURS(CELL_BG(c), CELL_FG(c));
+    }
 
-        intptr_t lo = INTPTR_MAX, hi = -1;
-        for (int i = 0; i < n; i++) {
-            if (term.snap[i] != term.shown[i]) {
-                draw_cell(i % cols, i / cols, term.snap[i], &lo, &hi);
-                term.shown[i] = term.snap[i];
-            }
+    intptr_t lo = INTPTR_MAX, hi = -1;
+    for (int i = 0; i < n; i++) {
+        if (term.snap[i] != term.shown[i]) {
+            draw_cell(i % cols, i / cols, term.snap[i], &lo, &hi);
+            term.shown[i] = term.snap[i];
         }
-        if (hi >= lo) {
-            esp_cache_msync(term.fb + lo, (hi - lo + 1) * sizeof(uint16_t),
-                ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-        }
+    }
+    if (hi >= lo) {
+        esp_cache_msync(term.fb + lo, (hi - lo + 1) * sizeof(uint16_t),
+            ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     }
 }
 
@@ -709,7 +722,8 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.shown = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.snap = heap_caps_malloc(CELLS_MAX * sizeof(cell_t), MALLOC_CAP_8BIT);
     term.lock = xSemaphoreCreateMutex();
-    if (!term.cells || !term.shown || !term.snap || !term.lock) {
+    term.draw_lock = xSemaphoreCreateMutex();
+    if (!term.cells || !term.shown || !term.snap || !term.lock || !term.draw_lock) {
         ESP_LOGE(TAG, "out of memory");
         return ESP_ERR_NO_MEM;
     }
@@ -758,6 +772,30 @@ void tab5_term_set_enabled(bool enabled) {
     term.enabled = enabled;
     term.generation++;
     xSemaphoreGive(term.lock);
+}
+
+// Hand the frame buffer to someone else (pause) and take it back (resume).
+// Text output keeps going into the grid while paused, and everything is
+// repainted on resume. Pausing waits for a frame being drawn to finish.
+void tab5_term_pause(bool pause) {
+    if (term.lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    term.paused = pause;
+    if (!pause) {
+        term.force_redraw = true;
+        term.generation++;
+    }
+    xSemaphoreGive(term.lock);
+    if (pause) {
+        xSemaphoreTake(term.draw_lock, portMAX_DELAY);
+        xSemaphoreGive(term.draw_lock);
+    }
+}
+
+uint16_t *tab5_term_framebuffer(void) {
+    return term.fb;
 }
 
 void tab5_term_set_rotation(int rotation) {

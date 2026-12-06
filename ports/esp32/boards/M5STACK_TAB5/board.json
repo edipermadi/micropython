@@ -7,11 +7,14 @@
     },
     "docs": "",
     "features": [
+        "Audio Codec",
         "BLE",
+        "Camera",
         "Display",
         "External Flash",
         "External RAM",
         "Keyboard",
+        "Microphone",
         "SDCard",
         "USB-C",
         "WiFi"

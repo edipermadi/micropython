@@ -33,6 +33,9 @@
 // Terminal orientation: 0/2 portrait, 1/3 landscape. tab5.rotation() changes it.
 #define MICROPY_HW_TAB5_TERM_ROTATION       (3)
 
+// So that "import tab5.camera" works as well as "from tab5 import camera".
+#define MICROPY_MODULE_BUILTIN_SUBPACKAGES  (1)
+
 #include <stddef.h>
 void tab5_board_startup(void);
 void tab5_term_tx_strn(const char *str, size_t len);

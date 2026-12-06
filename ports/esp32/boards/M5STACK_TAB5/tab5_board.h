@@ -68,6 +68,9 @@ void tab5_term_set_enabled(bool enabled);
 void tab5_term_set_rotation(int rotation);
 int tab5_term_get_rotation(void);
 void tab5_term_get_size(int *cols, int *rows);
+// Lend the frame buffer to the camera preview and give it back.
+void tab5_term_pause(bool pause);
+uint16_t *tab5_term_framebuffer(void);
 
 // Called from the keyboard task when the BOOT button is pressed.
 void tab5_boot_button_pressed(void);
@@ -81,5 +84,8 @@ uint8_t tab5_kbd_fw_version(void);
 #define TAB5_KBD_EVENT_MAX      (10)
 size_t tab5_kbd_get_events(uint8_t out[][TAB5_KBD_EVENT_MAX], uint8_t *lens, size_t max);
 esp_err_t tab5_kbd_set_leds(uint8_t r1, uint8_t g1, uint8_t b1, uint8_t r2, uint8_t g2, uint8_t b2);
+
+// The tab5.camera submodule.
+extern const struct _mp_obj_module_t tab5_camera_module;
 
 #endif // MICROPY_INCLUDED_ESP32_BOARDS_M5STACK_TAB5_TAB5_BOARD_H

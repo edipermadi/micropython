@@ -14,6 +14,7 @@ set(MICROPY_SOURCE_BOARD
     ${MICROPY_BOARD_DIR}/tab5_display.c
     ${MICROPY_BOARD_DIR}/tab5_kbd.c
     ${MICROPY_BOARD_DIR}/tab5_term.c
+    ${MICROPY_BOARD_DIR}/tab5_camera.c
 )
 
 set(MICROPY_FROZEN_MANIFEST ${MICROPY_BOARD_DIR}/manifest.py)

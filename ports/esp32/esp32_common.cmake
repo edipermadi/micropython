@@ -235,9 +235,14 @@ if($ENV{IDF_VERSION} VERSION_GREATER_EQUAL "5.4")
         esp_driver_touch_sens)
 endif()
 
-# Boards with a MIPI-DSI display (eg M5Stack Tab5) drive it from board code.
+# Boards with a MIPI-DSI display and MIPI-CSI camera (eg M5Stack Tab5) drive
+# them from board code.
 if(IDF_TARGET STREQUAL "esp32p4")
     list(APPEND IDF_COMPONENTS
+        esp_driver_cam
+        esp_driver_isp
+        esp_driver_jpeg
+        esp_driver_ppa
         esp_lcd)
 endif()
 

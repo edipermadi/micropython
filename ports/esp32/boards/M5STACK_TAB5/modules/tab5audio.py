@@ -1,8 +1,9 @@
-# Audio output on the M5Stack Tab5: ES8388 codec, speaker amplifier and
-# headphone jack.
+# Audio on the M5Stack Tab5: ES8388 codec, speaker amplifier and headphone
+# jack for output, ES7210 ADC with two microphones for input.
 #
 #   import tab5audio
 #   tab5audio.play_wav("/sd/song.wav", volume=60)
+#   tab5audio.record_wav("/sd/voice.wav", 5)
 #
 # The ES8388 (I2C 0x10 on the system bus) runs as an I2S slave with
 # MCLK = 256 x sample rate and drives both the speaker amplifier and the
@@ -13,24 +14,31 @@
 # The codec register sequence is Espressif's esp_codec_dev ES8388 driver
 # (DAC path), as M5Stack's Tab5 BSP uses it. The speaker amplifier runs from
 # 5V, so like M5Stack the DAC is kept 3.5 dB below full scale.
+#
+# The ES7210 (I2C 0x40) is also an I2S slave on the same clocks, with its
+# SDOUT1 on GPIO28: microphone 1 in the left slot, microphone 2 in the right.
+# Its register sequence is esp_codec_dev's ES7210 driver in slave mode. Output
+# and input share the I2S pins, so they cannot run at the same time.
 
 from machine import I2C, I2S, Pin
 import struct
 
 ES8388 = 0x10
+ES7210 = 0x40
 EXPANDER = 0x43
 EXP_OUT = 0x05
 EXP_IN = 0x0F
 SPK_EN = 1 << 1
 HP_DET = 1 << 7
 
-# I2S pins: MCLK, BCLK, LRCK, DOUT (to the codec).
-MCK, SCK, WS, SD = 30, 27, 29, 26
+# I2S pins: MCLK, BCLK, LRCK, DOUT (to the ES8388), DIN (from the ES7210).
+MCK, SCK, WS, SD, SD_IN = 30, 27, 29, 26, 28
 I2S_ID = 0
 
 _i2c = None
 _volume = 60
 _ready = False
+_mic_gain = 30
 
 
 def _bus():
@@ -40,8 +48,17 @@ def _bus():
     return _i2c
 
 
-def _wr(reg, val):
-    _bus().writeto_mem(ES8388, reg, bytes([val]))
+def _wr(reg, val, addr=ES8388):
+    _bus().writeto_mem(addr, reg, bytes([val]))
+
+
+def _mic_wr(reg, val):
+    _bus().writeto_mem(ES7210, reg, bytes([val]))
+
+
+def _mic_update(reg, mask, val):
+    v = _bus().readfrom_mem(ES7210, reg, 1)[0]
+    _mic_wr(reg, (v & ~mask) | (val & mask))
 
 
 def _expander_update(mask, on):
@@ -192,3 +209,173 @@ def play_wav(path, volume=None):
                     auto_speaker()
         finally:
             i2s.deinit()
+
+
+# ---------------------------------------------------------------------------
+# Microphones
+
+
+def _gain_code(db):
+    # ES7210 PGA: 0..33 dB in 3 dB steps (codes 0..11), then 34.5, 36, 37.5 dB.
+    db += 0.5
+    if db < 33:
+        return 0 if db < 3 else int(db / 3)
+    return 11 if db < 34.5 else 12 if db < 36 else 13 if db < 37 else 14
+
+
+def mic_gain(db=None):
+    """Get or set the microphone gain in dB, 0 .. 37.5 (default 30)."""
+    global _mic_gain
+    if db is None:
+        return _mic_gain
+    _mic_gain = max(0, min(37.5, db))
+    code = _gain_code(_mic_gain)
+    for reg in (0x43, 0x44):
+        _mic_update(reg, 0x0F, code)
+
+
+def _mic_select():
+    # Microphones 1 and 2 on, 3 and 4 off; not TDM.
+    for i in range(4):
+        _mic_update(0x43 + i, 0x10, 0x00)
+    _mic_wr(0x4B, 0xFF)
+    _mic_wr(0x4C, 0xFF)
+    code = _gain_code(_mic_gain)
+    for reg in (0x43, 0x44):
+        _mic_update(0x01, 0x0B, 0x00)
+        _mic_wr(0x4B, 0x00)
+        _mic_update(reg, 0x10, 0x10)
+        _mic_update(reg, 0x0F, code)
+    _mic_wr(0x12, 0x00)
+
+
+def _mic_start():
+    # esp_codec_dev es7210_open (slave), set_fs (16-bit I2S) and start. The
+    # I2S clocks must already be running.
+    for reg, val in (
+        (0x00, 0xFF),  # reset
+        (0x00, 0x41),
+        (0x01, 0x3F),  # clocks off
+        (0x09, 0x30),  # chip state cycle
+        (0x0A, 0x30),  # power-on state cycle
+        (0x23, 0x2A),  # high-pass filters
+        (0x22, 0x0A),
+        (0x20, 0x0A),
+        (0x21, 0x2A),
+    ):
+        _mic_wr(reg, val)
+    _mic_update(0x08, 0x01, 0x00)  # slave
+    _mic_wr(0x40, 0x43)  # analog power, VMID 5k
+    _mic_wr(0x41, 0x70)  # mic 1/2 bias 2.87 V
+    _mic_wr(0x42, 0x70)
+    _mic_wr(0x07, 0x20)  # OSR
+    _mic_wr(0x02, 0xC1)
+    _mic_select()
+    off = _bus().readfrom_mem(ES7210, 0x01, 1)[0]
+    _mic_update(0x11, 0xE0, 0x60)  # 16-bit
+    _mic_update(0x11, 0x03, 0x00)  # I2S format
+    _mic_wr(0x01, off)
+    _mic_wr(0x06, 0x00)  # power up
+    _mic_wr(0x40, 0x43)
+    for reg in (0x47, 0x48, 0x49, 0x4A):
+        _mic_wr(reg, 0x08)
+    _mic_select()
+    _mic_wr(0x40, 0x43)
+    _mic_wr(0x00, 0x71)
+    _mic_wr(0x00, 0x41)
+
+
+def mic_stop():
+    """Power the microphone ADC down."""
+    for reg in (0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C):
+        _mic_wr(reg, 0xFF)
+    _mic_wr(0x40, 0xC0)
+    _mic_wr(0x01, 0x7F)
+    _mic_wr(0x06, 0x07)
+
+
+def mic_input(rate=16000, channels=1, ibuf=16384):
+    """Return a machine.I2S reading 16-bit samples from the microphones.
+
+    channels=1 gives microphone 1 only; channels=2 gives both (left = mic 1,
+    right = mic 2). Call mic_stop() after deinit() to save power.
+    """
+    i2s = I2S(
+        I2S_ID,
+        sck=Pin(SCK),
+        ws=Pin(WS),
+        sd=Pin(SD_IN),
+        mck=Pin(MCK),
+        mode=I2S.RX,
+        bits=16,
+        format=I2S.MONO if channels == 1 else I2S.STEREO,
+        rate=rate,
+        ibuf=ibuf,
+    )
+    _mic_start()
+    return i2s
+
+
+def _wav_header(rate, channels, data_size):
+    return (
+        b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 1, channels, rate, rate * channels * 2, channels * 2, 16)
+        + b"data" + struct.pack("<I", data_size)
+    )
+
+
+def record_wav(path, seconds, rate=16000, channels=1):
+    """Record from the microphones into a 16-bit PCM WAV file.
+
+    Blocks for `seconds`; Ctrl-C stops early and still leaves a valid file.
+    """
+    total = int(seconds * rate) * channels * 2
+    i2s = mic_input(rate, channels)
+    buf = bytearray(4096)
+    mv = memoryview(buf)
+    written = 0
+    try:
+        # Drop the first 100 ms while the ADC settles.
+        skip = rate // 10 * channels * 2
+        while skip > 0:
+            skip -= i2s.readinto(mv[: min(len(buf), skip)])
+        with open(path, "wb") as f:
+            f.write(_wav_header(rate, channels, 0))
+            try:
+                while written < total:
+                    n = i2s.readinto(mv[: min(len(buf), total - written)])
+                    f.write(mv[:n])
+                    written += n
+            finally:
+                f.seek(0)
+                f.write(_wav_header(rate, channels, written))
+    finally:
+        i2s.deinit()
+        mic_stop()
+    return written // (channels * 2)
+
+
+def level(seconds=0.5, rate=16000):
+    """Peak and RMS of each microphone over `seconds`, as ((peak, rms), (peak, rms))."""
+    i2s = mic_input(rate, 2)
+    buf = bytearray(int(seconds * rate) * 4)
+    try:
+        i2s.readinto(buf)  # settle
+        mv = memoryview(buf)
+        got = 0
+        while got < len(buf):
+            got += i2s.readinto(mv[got:])
+    finally:
+        i2s.deinit()
+        mic_stop()
+    out = []
+    for ch in (0, 1):
+        peak = 0
+        acc = 0
+        n = len(buf) // 4
+        for i in range(n):
+            v = struct.unpack_from("<h", buf, i * 4 + ch * 2)[0]
+            peak = max(peak, abs(v))
+            acc += v * v
+        out.append((peak, int((acc / n) ** 0.5)))
+    return tuple(out)
