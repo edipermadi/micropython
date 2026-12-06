@@ -94,32 +94,54 @@ static MP_DEFINE_CONST_FUN_OBJ_0(tab5_panel_obj, tab5_panel);
 // ten times, 50 ms apart, which makes the power controller cut the battery
 // supply. While USB powers the board it stays on, so it then enters deep sleep
 // with no wake source, until the reset or power button is pressed.
-// The expander is reached through machine.I2C(1) (the system bus), so this
+// Before that, the 5V outputs to the accessories (Ext.Port / Grove / M5-Bus,
+// and the USB-A host port) are switched off, along with the keyboard's LEDs,
+// so nothing stays lit while the Tab5 is off.
+// The expanders are reached through machine.I2C(1) (the system bus), so this
 // works whether or not Python code has that bus open.
-static mp_obj_t tab5_poweroff(void) {
-    mp_obj_t machine = mp_import_name(MP_QSTR_machine, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
-    mp_obj_t i2c = mp_call_function_1(mp_load_attr(machine, MP_QSTR_I2C), MP_OBJ_NEW_SMALL_INT(1));
-    mp_obj_t args[5];
+#define PI4IO_E1        (0x43)
+#define PI4IO_E2        (0x44)
+#define PI4IO_REG_OUT   (0x05)
+#define E1_EXT5V_EN     (1 << 2)
+#define E2_USB5V_EN     (1 << 3)
+#define E2_PWROFF_PULSE (1 << 4)
 
-    // Read the expander's output register, to change only pin 4.
+static uint8_t expander_read_out(mp_obj_t i2c, uint8_t addr) {
+    mp_obj_t args[5];
     mp_load_method(i2c, MP_QSTR_readfrom_mem, args);
-    args[2] = MP_OBJ_NEW_SMALL_INT(0x44);
-    args[3] = MP_OBJ_NEW_SMALL_INT(0x05);
+    args[2] = MP_OBJ_NEW_SMALL_INT(addr);
+    args[3] = MP_OBJ_NEW_SMALL_INT(PI4IO_REG_OUT);
     args[4] = MP_OBJ_NEW_SMALL_INT(1);
     mp_buffer_info_t bufinfo;
     mp_get_buffer_raise(mp_call_method_n_kw(3, 0, args), &bufinfo, MP_BUFFER_READ);
-    uint8_t out = ((uint8_t *)bufinfo.buf)[0];
+    return ((uint8_t *)bufinfo.buf)[0];
+}
+
+static void expander_write_out(mp_obj_t i2c, uint8_t addr, uint8_t val) {
+    mp_obj_t args[5];
+    mp_load_method(i2c, MP_QSTR_writeto_mem, args);
+    args[2] = MP_OBJ_NEW_SMALL_INT(addr);
+    args[3] = MP_OBJ_NEW_SMALL_INT(PI4IO_REG_OUT);
+    args[4] = mp_obj_new_bytes(&val, 1);
+    mp_call_method_n_kw(3, 0, args);
+}
+
+static mp_obj_t tab5_poweroff(void) {
+    mp_obj_t machine = mp_import_name(MP_QSTR_machine, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
+    mp_obj_t i2c = mp_call_function_1(mp_load_attr(machine, MP_QSTR_I2C), MP_OBJ_NEW_SMALL_INT(1));
 
     // Backlight off first, so the screen goes dark straight away.
     gpio_set_level(TAB5_LCD_BACKLIGHT_GPIO, 0);
 
+    // Keyboard LEDs off (no-op without a keyboard), then the accessory rails.
+    tab5_kbd_set_leds(0, 0, 0, 0, 0, 0);
+    uint8_t e1 = expander_read_out(i2c, PI4IO_E1);
+    expander_write_out(i2c, PI4IO_E1, e1 & ~E1_EXT5V_EN);
+    uint8_t e2 = expander_read_out(i2c, PI4IO_E2) & ~E2_USB5V_EN;
+    expander_write_out(i2c, PI4IO_E2, e2);
+
     for (int i = 0; i < 10; i++) {
-        uint8_t v = (i & 1) ? (out | (1 << 4)) : (out & ~(1 << 4));
-        mp_load_method(i2c, MP_QSTR_writeto_mem, args);
-        args[2] = MP_OBJ_NEW_SMALL_INT(0x44);
-        args[3] = MP_OBJ_NEW_SMALL_INT(0x05);
-        args[4] = mp_obj_new_bytes(&v, 1);
-        mp_call_method_n_kw(3, 0, args);
+        expander_write_out(i2c, PI4IO_E2, (i & 1) ? (e2 | E2_PWROFF_PULSE) : (e2 & ~E2_PWROFF_PULSE));
         mp_hal_delay_ms(50);
     }
 

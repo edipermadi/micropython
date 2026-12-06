@@ -29,7 +29,7 @@ tab5.panel()           # 'ILI9881C', 'ST7123' or 'ST7121'
 tab5.keyboard()        # keyboard firmware version, or None if not attached
 tab5.keyboard_leds((0, 0, 32), (32, 0, 0))   # the keyboard's two RGB LEDs
 tab5.keyboard_events() # last raw key events, eg [(0, b'enter')]
-tab5.poweroff()        # switch off (deep sleep instead while on USB power)
+tab5.poweroff()        # switch off, accessory 5V too (deep sleep while on USB)
 ```
 
 Pressing the BOOT button (GPIO35) also powers off, whether the REPL is idle
