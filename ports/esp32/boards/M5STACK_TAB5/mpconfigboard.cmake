@@ -1,0 +1,17 @@
+# M5Stack Tab5: ESP32-P4 (revision v1.x) with an ESP32-C6 for Wi-Fi/BLE over
+# SDIO, a 5" 720x1280 MIPI-DSI display and the optional Tab5 Keyboard.
+include(boards/mpconfigboard_esp32p4_common.cmake)
+
+list(APPEND SDKCONFIG_DEFAULTS
+    boards/sdkconfig.p4_pre_rev3
+    boards/sdkconfig.p4_wifi_common
+    boards/sdkconfig.p4_wifi_c6
+    ${MICROPY_BOARD_DIR}/sdkconfig.board
+)
+
+set(MICROPY_SOURCE_BOARD
+    ${MICROPY_BOARD_DIR}/modtab5.c
+    ${MICROPY_BOARD_DIR}/tab5_display.c
+    ${MICROPY_BOARD_DIR}/tab5_kbd.c
+    ${MICROPY_BOARD_DIR}/tab5_term.c
+)

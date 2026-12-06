@@ -235,6 +235,12 @@ if($ENV{IDF_VERSION} VERSION_GREATER_EQUAL "5.4")
         esp_driver_touch_sens)
 endif()
 
+# Boards with a MIPI-DSI display (eg M5Stack Tab5) drive it from board code.
+if(IDF_TARGET STREQUAL "esp32p4")
+    list(APPEND IDF_COMPONENTS
+        esp_lcd)
+endif()
+
 # Provide the default LD fragment if not set
 if (MICROPY_USER_LDFRAGMENTS)
     set(MICROPY_LDFRAGMENTS ${MICROPY_USER_LDFRAGMENTS})

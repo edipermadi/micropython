@@ -1,0 +1,27 @@
+{
+    "deploy": [
+        "../deploy.md"
+    ],
+    "deploy_options": {
+        "flash_offset": "0x2000"
+    },
+    "docs": "",
+    "features": [
+        "BLE",
+        "Display",
+        "External Flash",
+        "External RAM",
+        "Keyboard",
+        "SDCard",
+        "USB-C",
+        "WiFi"
+    ],
+    "images": [
+        "m5stack_tab5.jpg"
+    ],
+    "mcu": "esp32p4",
+    "product": "Tab5",
+    "thumbnail": "",
+    "url": "https://docs.m5stack.com/en/core/Tab5",
+    "vendor": "M5Stack"
+}

@@ -175,6 +175,11 @@ mp_uint_t mp_hal_stdout_tx_strn(const char *str, size_t len) {
         MP_THREAD_GIL_ENTER();
     }
     #endif // MICROPY_HW_ENABLE_UART_REPL || CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+    #ifdef MICROPY_BOARD_STDOUT_TX_STRN
+    // Hook for a board to mirror the REPL output, eg to a built-in display.
+    MICROPY_BOARD_STDOUT_TX_STRN(str, len);
+    did_write = true;
+    #endif
     #if MICROPY_HW_USB_CDC
     mp_uint_t cdc_res = mp_usbd_cdc_tx_strn(str, len);
     if (cdc_res > 0) {

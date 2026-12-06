@@ -1,0 +1,40 @@
+#define MICROPY_HW_BOARD_NAME               "M5Stack Tab5"
+#define MICROPY_HW_MCU_NAME                 "ESP32P4"
+
+#define MICROPY_PY_ESPNOW                   (0)
+
+#define MICROPY_PY_MACHINE_SDCARD           (1)
+#define MICROPY_HW_SDMMC_LDO_CHAN_ID        (4)
+// microSD on SDMMC slot 0 with a 4-bit bus; slot 1 talks to the ESP32-C6.
+#define MICROPY_HW_SDMMC_DEFAULT_SLOT       (0)
+#define MICROPY_HW_SDMMC_DEFAULT_WIDTH      (4)
+
+#define MICROPY_PY_MACHINE_I2S              (1)
+
+// Wi-Fi and Bluetooth through the ESP32-C6 (ESP-Hosted).
+#define MICROPY_PY_NETWORK_WLAN             (1)
+#define MICROPY_PY_BLUETOOTH                (1)
+
+// The USB-C socket is wired to the USB Serial/JTAG controller, which carries
+// the REPL. The high-speed OTG controller is not on that socket, and there is
+// no USB-UART bridge.
+#define MICROPY_HW_ENABLE_USBDEV            (0)
+#define MICROPY_HW_ENABLE_UART_REPL         (0)
+#ifndef USB_SERIAL_JTAG_PACKET_SZ_BYTES
+#define USB_SERIAL_JTAG_PACKET_SZ_BYTES     (64)
+#endif
+
+// System I2C bus (RTC, IMU, touch, codecs), free once the display is up.
+#define MICROPY_HW_I2C1_SCL                 (32)
+#define MICROPY_HW_I2C1_SDA                 (31)
+
+// REPL on the display, typed on the Tab5 Keyboard. The USB REPL keeps working.
+#define MICROPY_HW_TAB5_TERM                (1)
+// Terminal orientation: 0/2 portrait, 1/3 landscape. tab5.rotation() changes it.
+#define MICROPY_HW_TAB5_TERM_ROTATION       (3)
+
+#include <stddef.h>
+void tab5_board_startup(void);
+void tab5_term_tx_strn(const char *str, size_t len);
+#define MICROPY_BOARD_STARTUP               tab5_board_startup
+#define MICROPY_BOARD_STDOUT_TX_STRN        tab5_term_tx_strn

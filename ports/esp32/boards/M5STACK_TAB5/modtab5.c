@@ -1,0 +1,153 @@
+/*
+ * This file is part of the MicroPython project, http://micropython.org/
+ *
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2026 Edi Permadi
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+// The tab5 module: control of the on-screen terminal and the keyboard.
+
+#include "py/runtime.h"
+#include "py/mperrno.h"
+#include "tab5_board.h"
+
+#if MICROPY_HW_TAB5_TERM
+
+// Called from MICROPY_BOARD_STARTUP before the MicroPython task starts.
+void tab5_board_startup(void) {
+    boardctrl_startup();
+    uint16_t *fb = NULL;
+    if (tab5_display_init(&fb) == ESP_OK) {
+        tab5_term_init(fb);
+    }
+    tab5_kbd_init();
+}
+
+// tab5.term(enable)
+static mp_obj_t tab5_term(mp_obj_t enable) {
+    tab5_term_set_enabled(mp_obj_is_true(enable));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(tab5_term_obj, tab5_term);
+
+// tab5.clear()
+static mp_obj_t tab5_clear(void) {
+    tab5_term_clear();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(tab5_clear_obj, tab5_clear);
+
+// tab5.rotation([r]): get, or set and clear the screen.
+static mp_obj_t tab5_rotation(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return MP_OBJ_NEW_SMALL_INT(tab5_term_get_rotation());
+    }
+    mp_int_t r = mp_obj_get_int(args[0]);
+    if (r < 0 || r > 3) {
+        mp_raise_ValueError(MP_ERROR_TEXT("rotation must be 0..3"));
+    }
+    tab5_term_set_rotation(r);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_rotation_obj, 0, 1, tab5_rotation);
+
+// tab5.size() -> (cols, rows)
+static mp_obj_t tab5_size(void) {
+    int cols, rows;
+    tab5_term_get_size(&cols, &rows);
+    mp_obj_t t[2] = { MP_OBJ_NEW_SMALL_INT(cols), MP_OBJ_NEW_SMALL_INT(rows) };
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(tab5_size_obj, tab5_size);
+
+// tab5.panel() -> name of the detected panel controller
+static mp_obj_t tab5_panel(void) {
+    return mp_obj_new_str_from_cstr(tab5_display_panel_name());
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(tab5_panel_obj, tab5_panel);
+
+// tab5.keyboard() -> firmware version, or None if no keyboard is attached
+static mp_obj_t tab5_keyboard(void) {
+    if (!tab5_kbd_connected()) {
+        return mp_const_none;
+    }
+    return MP_OBJ_NEW_SMALL_INT(tab5_kbd_fw_version());
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(tab5_keyboard_obj, tab5_keyboard);
+
+// tab5.keyboard_events() -> [(modifier, b'chars'), ...], the last few key
+// events as the keyboard sent them, oldest first.
+static mp_obj_t tab5_keyboard_events(void) {
+    uint8_t buf[8][TAB5_KBD_EVENT_MAX];
+    uint8_t lens[8];
+    size_t n = tab5_kbd_get_events(buf, lens, 8);
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    for (size_t i = 0; i < n; i++) {
+        mp_obj_t t[2] = {
+            MP_OBJ_NEW_SMALL_INT(buf[i][0]),
+            mp_obj_new_bytes(buf[i] + 1, lens[i] - 1),
+        };
+        mp_obj_list_append(list, mp_obj_new_tuple(2, t));
+    }
+    return list;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(tab5_keyboard_events_obj, tab5_keyboard_events);
+
+// tab5.keyboard_leds((r, g, b), (r, g, b))
+static mp_obj_t tab5_keyboard_leds(mp_obj_t led1, mp_obj_t led2) {
+    uint8_t v[6];
+    mp_obj_t leds[2] = { led1, led2 };
+    for (int i = 0; i < 2; i++) {
+        mp_obj_t *rgb;
+        mp_obj_get_array_fixed_n(leds[i], 3, &rgb);
+        for (int j = 0; j < 3; j++) {
+            v[i * 3 + j] = mp_obj_get_int(rgb[j]) & 0xff;
+        }
+    }
+    if (tab5_kbd_set_leds(v[0], v[1], v[2], v[3], v[4], v[5]) != ESP_OK) {
+        mp_raise_OSError(MP_EIO);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(tab5_keyboard_leds_obj, tab5_keyboard_leds);
+
+static const mp_rom_map_elem_t tab5_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_tab5) },
+    { MP_ROM_QSTR(MP_QSTR_term), MP_ROM_PTR(&tab5_term_obj) },
+    { MP_ROM_QSTR(MP_QSTR_clear), MP_ROM_PTR(&tab5_clear_obj) },
+    { MP_ROM_QSTR(MP_QSTR_rotation), MP_ROM_PTR(&tab5_rotation_obj) },
+    { MP_ROM_QSTR(MP_QSTR_size), MP_ROM_PTR(&tab5_size_obj) },
+    { MP_ROM_QSTR(MP_QSTR_panel), MP_ROM_PTR(&tab5_panel_obj) },
+    { MP_ROM_QSTR(MP_QSTR_keyboard), MP_ROM_PTR(&tab5_keyboard_obj) },
+    { MP_ROM_QSTR(MP_QSTR_keyboard_events), MP_ROM_PTR(&tab5_keyboard_events_obj) },
+    { MP_ROM_QSTR(MP_QSTR_keyboard_leds), MP_ROM_PTR(&tab5_keyboard_leds_obj) },
+};
+static MP_DEFINE_CONST_DICT(tab5_module_globals, tab5_module_globals_table);
+
+const mp_obj_module_t tab5_module = {
+    .base = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&tab5_module_globals,
+};
+
+MP_REGISTER_MODULE(MP_QSTR_tab5, tab5_module);
+
+#endif // MICROPY_HW_TAB5_TERM
