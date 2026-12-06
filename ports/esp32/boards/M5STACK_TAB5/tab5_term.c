@@ -91,6 +91,14 @@ typedef uint32_t cell_t;
 #define CELL_FG(c)      (((c) >> 16) & 0xff)
 #define CELL_BG(c)      (((c) >> 24) & 0xff)
 #define CELL_COLOURS(fg, bg) (((cell_t)(fg) << 16) | ((cell_t)(bg) << 24))
+// An emoji takes two cells, each with bit 13 set: the left half, and the
+// right half with bit 14 too. Bits 0-11 are then the emoji's number (see
+// tab5_emoji.c) instead of a glyph, bold, italic and underline; the
+// foreground colour isn't used.
+#define CELL_EMOJI      (1u << 13)
+#define CELL_EMOJI_RIGHT (1u << 14)
+#define CELL_EMOJI_INDEX(c) ((c) & 0xfff)
+#define CELL_EMOJI_MASK (0xfffu | CELL_EMOJI | CELL_EMOJI_RIGHT)
 #define CELL_DIRTY      (0xffffffffu) // never a valid cell (bits 13-15 set)
 
 #define GLYPH_SPACE     (0)
@@ -104,6 +112,8 @@ static const uint16_t dec_graphics[32] = {
     0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c, // p q r s t u v w
     0x2502, 0x2264, 0x2265, 0x03c0, 0x2260, 0x00a3, 0x00b7,         // x y z { | } ~
 };
+
+#define EM_SEQ_MAX      (16)    // longest emoji sequence (England's flag is 7)
 
 // Enough for several SGR attributes in one sequence, eg 1;4;38;2;r;g;b;48;5;n.
 #define CSI_MAX_PARAMS  (16)
@@ -197,6 +207,12 @@ static struct {
     int charset_slot;     // G0 or G1, being designated by ESC ( or ESC )
     uint32_t utf8_cp;     // UTF-8 sequence being decoded
     int utf8_left;        // continuation bytes still expected
+    // The emoji sequence being put together (see put_cp): its code points
+    // (without U+FE0F), em_shown of which are on the screen at em_row,
+    // em_col, in em_width cells (1: as a character, 2: as an emoji).
+    uint32_t em_seq[EM_SEQ_MAX];
+    int em_len, em_shown;
+    int em_row, em_col, em_width;
     parse_state_t state;
     int params[CSI_MAX_PARAMS];
     int nparams;
@@ -336,13 +352,40 @@ static void alt_screen(bool on) {
     term.bottom = term.rows - 1;
 }
 
+// Before a cell is overwritten: if it is half an emoji, blank the other half.
+static void unpair(int i) {
+    cell_t c = term.cells[i];
+    if (!(c & CELL_EMOJI)) {
+        return;
+    }
+    int col = i % term.cols;
+    int j = (c & CELL_EMOJI_RIGHT) ? (col > 0 ? i - 1 : -1) : (col < term.cols - 1 ? i + 1 : -1);
+    if (j >= 0 && (term.cells[j] & CELL_EMOJI)) {
+        term.cells[j] = GLYPH_SPACE | (term.cells[j] & CELL_COLOURS(0, 0xff)) | CELL_COLOURS(DEFAULT_FG, 0);
+    }
+}
+
 static void put_glyph(uint16_t glyph) {
     if (term.cx >= term.cols) {
         term.cx = 0;
         line_feed();
     }
-    term.cells[term.cy * term.cols + term.cx] = glyph | cur_attr();
+    int i = term.cy * term.cols + term.cx;
+    unpair(i);
+    term.cells[i] = glyph | cur_attr();
     term.cx++;
+}
+
+// An emoji in the two cells from row, col; the cursor goes after it.
+static void put_emoji_at(int index, int row, int col) {
+    int i = row * term.cols + col;
+    unpair(i);
+    unpair(i + 1);
+    cell_t a = (cur_attr() & (CELL_COLOURS(0xff, 0xff) | CELL_DIM)) | CELL_EMOJI | index;
+    term.cells[i] = a;
+    term.cells[i + 1] = a | CELL_EMOJI_RIGHT;
+    term.cy = row;
+    term.cx = col + 2;
 }
 
 // Glyph index for a Unicode code point; characters the font lacks show as '?'.
@@ -362,6 +405,117 @@ static uint16_t glyph_for_cp(uint32_t cp) {
         }
     }
     return GLYPH_UNKNOWN;
+}
+
+// ---------------------------------------------------------------------------
+// Emoji. A code point that can start one is shown at once (as an emoji if
+// it is one by default, otherwise as a character), and kept in em_seq. The
+// ones after it that make a longer emoji (U+FE0F, skin tones, the second
+// regional indicator of a flag, U+20E3 of a keycap, tags, U+200D joining
+// another emoji...) replace what is shown, in place; any that turn out not
+// to make one are shown on their own once the sequence ends.
+
+static void put_cp(uint32_t cp);
+
+// Show emoji index where the sequence started (two cells).
+static void em_show(int index) {
+    if (term.em_col + 1 >= term.cols) {
+        return; // no room for two cells: stays as it is
+    }
+    put_emoji_at(index, term.em_row, term.em_col);
+    term.em_width = 2;
+}
+
+// The sequence is over: show the code points not shown yet, by themselves.
+static void em_end(void) {
+    if (term.em_len == 0) {
+        return;
+    }
+    int n = term.em_len - term.em_shown;
+    uint32_t rest[EM_SEQ_MAX];
+    memcpy(rest, term.em_seq + term.em_shown, n * sizeof(uint32_t));
+    term.em_len = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t cp = rest[i];
+        // Joiners, keycap marks and tags mean nothing on their own.
+        if (cp != 0x200d && cp != 0x20e3 && !(cp >= 0xe0020 && cp <= 0xe007f)) {
+            put_cp(cp);
+        }
+    }
+}
+
+// Whether cp carries on the sequence; if so it is taken.
+static bool em_continue(uint32_t cp) {
+    if (term.cy != term.em_row || term.cx != term.em_col + term.em_width) {
+        return false; // the cursor has moved on
+    }
+    if (cp == 0xfe0f) {
+        // Emoji presentation: one shown as a character becomes an emoji.
+        bool prefix;
+        int e = term.em_shown == term.em_len && term.em_width == 1
+            ? tab5_emoji_find(term.em_seq, term.em_len, &prefix) : -1;
+        if (e >= 0) {
+            em_show(e);
+        }
+        return true;
+    }
+    if (term.em_len == EM_SEQ_MAX) {
+        return false;
+    }
+    term.em_seq[term.em_len] = cp;
+    bool prefix;
+    int e = tab5_emoji_find(term.em_seq, term.em_len + 1, &prefix);
+    if (e < 0 && !prefix) {
+        return false;
+    }
+    term.em_len++;
+    if (e >= 0) {
+        em_show(e);
+        term.em_shown = term.em_len;
+    }
+    return true;
+}
+
+// Put a printable code point on the screen.
+static void put_cp(uint32_t cp) {
+    if (term.em_len > 0) {
+        if (em_continue(cp)) {
+            return;
+        }
+        em_end();
+    }
+    if (cp == 0xfe0f || cp == 0xfe0e || cp == 0x200d) {
+        return; // invisible by themselves
+    }
+    // Most characters can't start an emoji; skip the search for them.
+    bool candidate = cp >= 0x80 || cp == '#' || cp == '*' || (cp >= '0' && cp <= '9');
+    bool prefix = false;
+    int e = candidate ? tab5_emoji_find(&cp, 1, &prefix) : -1;
+    uint16_t glyph = glyph_for_cp(cp);
+    if (term.cx >= term.cols) {
+        term.cx = 0;
+        line_feed();
+    }
+    if (e >= 0 && (tab5_emoji_default(e) || (glyph == GLYPH_UNKNOWN && cp != '?'))) {
+        if (term.cx + 1 >= term.cols) {
+            // Not enough room left on the line for both halves.
+            term.cx = 0;
+            line_feed();
+        }
+        term.em_row = term.cy;
+        term.em_col = term.cx;
+        put_emoji_at(e, term.cy, term.cx);
+        term.em_width = 2;
+    } else {
+        term.em_row = term.cy;
+        term.em_col = term.cx;
+        put_glyph(glyph);
+        term.em_width = 1;
+    }
+    if (e >= 0 || prefix) {
+        term.em_seq[0] = cp;
+        term.em_len = term.em_shown = 1;
+    }
 }
 
 // Glyph index for a printable ASCII byte, through the active character set.
@@ -399,6 +553,7 @@ static void reset_state(void) {
     term.dec_graphics[0] = term.dec_graphics[1] = false;
     term.shift_out = 0;
     term.utf8_left = 0;
+    term.em_len = 0;
     term.state = ST_NORMAL;
     fill_cells(0, term.cols * term.rows);
 }
@@ -658,7 +813,7 @@ static void feed(uint8_t c) {
         if ((c & 0xc0) == 0x80) {
             term.utf8_cp = (term.utf8_cp << 6) | (c & 0x3f);
             if (--term.utf8_left == 0) {
-                put_glyph(glyph_for_cp(term.utf8_cp));
+                put_cp(term.utf8_cp);
             }
             return;
         }
@@ -669,8 +824,19 @@ static void feed(uint8_t c) {
     switch (term.state) {
         case ST_NORMAL:
             if (c >= 0x20 && c < 0x7f) {
-                put_glyph(glyph_for_char(c));
-            } else if (c == 0x0e) {
+                if (term.dec_graphics[term.shift_out] && c >= 0x5f) {
+                    em_end();
+                    put_glyph(glyph_for_char(c));
+                } else {
+                    put_cp(c);
+                }
+                break;
+            }
+            if (c < 0x80) {
+                // A control character (or ESC) ends an emoji sequence.
+                em_end();
+            }
+            if (c == 0x0e) {
                 term.shift_out = 1;
             } else if (c == 0x0f) {
                 term.shift_out = 0;
@@ -766,7 +932,10 @@ static void feed(uint8_t c) {
 // ---------------------------------------------------------------------------
 // Rendering, done by the render task only.
 
-static void draw_cell(const font_t *font, int col, int row, cell_t cell, intptr_t *lo, intptr_t *hi) {
+static void draw_emoji(const font_t *font, intptr_t base, intptr_t dx, intptr_t dy, int col, int row, cell_t cell);
+
+// Draw a cell. paired: for half an emoji, whether the other half is there.
+static void draw_cell(const font_t *font, int col, int row, cell_t cell, bool paired, intptr_t *lo, intptr_t *hi) {
     const int cw = font->w, ch = font->h;
     const int glyph_bytes = ch * font->stride;
     const int underline_y = font->baseline + 2 + UNDERLINE_H <= ch ? font->baseline + 2 : ch - UNDERLINE_H;
@@ -795,8 +964,12 @@ static void draw_cell(const font_t *font, int col, int row, cell_t cell, intptr_
             dy = 1;
             break;
     }
-    bool underline = cell & CELL_UNDERLINE;
-    unsigned g = CELL_GLYPH(cell);
+    if ((cell & CELL_EMOJI) && !paired) {
+        // Half an emoji whose other half was overwritten: a blank.
+        cell = GLYPH_SPACE | (cell & CELL_COLOURS(0xff, 0xff));
+    }
+    bool underline = (cell & CELL_UNDERLINE) && !(cell & CELL_EMOJI);
+    unsigned g = (cell & CELL_EMOJI) ? GLYPH_SPACE : CELL_GLYPH(cell);
     const uint8_t *glyph;
     if (g < FONT_ASCII_COUNT) {
         int face = ((cell & CELL_BOLD) ? 1 : 0) | ((cell & CELL_ITALIC) ? 2 : 0);
@@ -845,6 +1018,10 @@ static void draw_cell(const font_t *font, int col, int row, cell_t cell, intptr_
         }
     }
 
+    if (cell & CELL_EMOJI) {
+        draw_emoji(font, base, dx, dy, col, row, cell);
+    }
+
     // Track the touched span of the frame buffer for the cache write-back.
     intptr_t c[4] = {
         base + (intptr_t)x0 * dx + (intptr_t)y0 * dy,
@@ -860,6 +1037,62 @@ static void draw_cell(const font_t *font, int col, int row, cell_t cell, intptr_
             *hi = c[i];
         }
     }
+}
+
+// Half an emoji, over the cell drawn as a blank: the picture is centred in
+// the two cells, as big as fits.
+static void draw_emoji(const font_t *font, intptr_t base, intptr_t dx, intptr_t dy, int col, int row, cell_t cell) {
+    const int cw = font->w, ch = font->h;
+    int size = 2 * cw < ch ? 2 * cw : ch;
+    const uint8_t *pic = tab5_emoji_picture(CELL_EMOJI_INDEX(cell), size);
+    if (pic == NULL) {
+        return;
+    }
+    uint16_t bg = palette[CELL_BG(cell)];
+    int br = ((bg >> 11) << 3) | (bg >> 13);
+    int bgr = (((bg >> 5) & 0x3f) << 2) | ((bg >> 9) & 3);
+    int bb = ((bg & 0x1f) << 3) | ((bg >> 2) & 7);
+    int ox = (2 * cw - size) / 2 - ((cell & CELL_EMOJI_RIGHT) ? cw : 0);
+    int oy = (ch - size) / 2;
+    int x0 = col * cw, y0 = row * ch;
+    uint16_t *fb = term.fb;
+    for (int y = 0; y < size; y++) {
+        int cy = oy + y;
+        if (cy < 0 || cy >= ch) {
+            continue;
+        }
+        for (int x = 0; x < size; x++) {
+            int cx = ox + x;
+            if (cx < 0 || cx >= cw) {
+                continue;
+            }
+            const uint8_t *p = pic + (y * size + x) * 4;
+            if (p[3] == 0) {
+                continue;
+            }
+            // Premultiplied: colour + background * (1 - alpha).
+            int k = 255 - p[3];
+            int r = p[0] + br * k / 255, g = p[1] + bgr * k / 255, b = p[2] + bb * k / 255;
+            r = r > 255 ? 255 : r;
+            g = g > 255 ? 255 : g;
+            b = b > 255 ? 255 : b;
+            fb[base + (intptr_t)(x0 + cx) * dx + (intptr_t)(y0 + cy) * dy] =
+                (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        }
+    }
+}
+
+// For half an emoji at snap[i] (cols to a row): whether its other half is
+// next to it.
+static bool emoji_paired(int i, int cols) {
+    cell_t c = term.snap[i];
+    if (!(c & CELL_EMOJI)) {
+        return true;
+    }
+    if (c & CELL_EMOJI_RIGHT) {
+        return i % cols > 0 && (term.snap[i - 1] & CELL_EMOJI_MASK) == (c & CELL_EMOJI_MASK & ~CELL_EMOJI_RIGHT);
+    }
+    return i % cols < cols - 1 && (term.snap[i + 1] & CELL_EMOJI_MASK) == ((c & CELL_EMOJI_MASK) | CELL_EMOJI_RIGHT);
 }
 
 static uint32_t drawn_generation = 0;
@@ -989,10 +1222,22 @@ static void render_pass(void) {
         memcpy(term.snap, status_copy, cols * sizeof(cell_t));
     }
 
+    // A changed half of an emoji changes how its neighbours look too.
+    for (int i = 0; i < n; i++) {
+        if (term.snap[i] != term.shown[i] && ((term.snap[i] | term.shown[i]) & CELL_EMOJI)
+            && term.shown[i] != CELL_DIRTY) {
+            if (i % cols > 0) {
+                term.shown[i - 1] = CELL_DIRTY;
+            }
+            if (i % cols < cols - 1) {
+                term.shown[i + 1] = CELL_DIRTY;
+            }
+        }
+    }
     intptr_t lo = INTPTR_MAX, hi = -1;
     for (int i = 0; i < n; i++) {
         if (term.snap[i] != term.shown[i]) {
-            draw_cell(font, i % cols, i / cols, term.snap[i], &lo, &hi);
+            draw_cell(font, i % cols, i / cols, term.snap[i], emoji_paired(i, cols), &lo, &hi);
             term.shown[i] = term.snap[i];
         }
     }
@@ -1031,7 +1276,7 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.enabled = true;
     // Below the MicroPython task's priority would starve the display while
     // Python runs a busy loop, so run just above it; it sleeps between frames.
-    if (xTaskCreate(render_task, "tab5_term", 3072, NULL, ESP_TASK_PRIO_MIN + 2, NULL) != pdPASS) {
+    if (xTaskCreate(render_task, "tab5_term", 4096, NULL, ESP_TASK_PRIO_MIN + 2, NULL) != pdPASS) {
         term.enabled = false;
         return ESP_ERR_NO_MEM;
     }

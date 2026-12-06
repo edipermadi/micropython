@@ -15,6 +15,14 @@ goes to both, and input is accepted from both.
   VT100/xterm sequences full-screen programs need: cursor movement, erasing,
   colours and attributes (`ESC[...m`), scroll regions, inserting and deleting
   lines and characters, and the alternate screen (`ESC[?1049h`).
+- Colour emoji: all of Unicode 16's (3790), with skin tones, flags, keycaps
+  and joined (ZWJ) sequences such as 👩🏽‍💻, drawn from Noto Color Emoji
+  (SIL Open Font License 1.1) two characters wide. A character that is text
+  by default (❤, ©) is an emoji when U+FE0F follows it, or when the font has
+  no glyph for it. The REPL's line editor and `curses` count an emoji as one
+  character, so editing a line that has emoji in it puts the cursor in the
+  wrong place. `make_emoji.py` makes `tab5_emoji.h` and `tab5_emoji.bin`
+  (about 4 MB of flash).
 - Ctrl+letter on the keyboard sends the control character, so Ctrl-C
   interrupts a running program, Ctrl-D soft-resets and Ctrl-E enters paste mode.
   Alt sends an ESC prefix.
