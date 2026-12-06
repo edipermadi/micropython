@@ -17,3 +17,9 @@ CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="MPY Tab5"
 # The whole 16MiB flash is the app partition; the microSD card is the
 # filesystem.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/M5STACK_TAB5/partitions-tab5.csv"
+
+# ESP-Hosted starts (from a C++-style constructor) before the rest of the
+# P4's internal RAM joins the heap, and on a pre-v3 P4 there is under 100 KiB
+# then; its DMA buffers take most of it. The P4 can DMA from PSRAM, so keep
+# them there, leaving the startup heap for the system.
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y

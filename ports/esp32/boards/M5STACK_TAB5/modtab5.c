@@ -227,7 +227,7 @@ static mp_obj_t tab5_keyboard_leds(mp_obj_t led1, mp_obj_t led2) {
 static MP_DEFINE_CONST_FUN_OBJ_2(tab5_keyboard_leds_obj, tab5_keyboard_leds);
 
 static const mp_rom_map_elem_t tab5_module_globals_table[] = {
-    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_tab5) },
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__tab5) },
     { MP_ROM_QSTR(MP_QSTR_term), MP_ROM_PTR(&tab5_term_obj) },
     { MP_ROM_QSTR(MP_QSTR_clear), MP_ROM_PTR(&tab5_clear_obj) },
     { MP_ROM_QSTR(MP_QSTR_rotation), MP_ROM_PTR(&tab5_rotation_obj) },
@@ -251,6 +251,6 @@ const mp_obj_module_t tab5_module = {
     .globals = (mp_obj_dict_t *)&tab5_module_globals,
 };
 
-MP_REGISTER_MODULE(MP_QSTR_tab5, tab5_module);
+MP_REGISTER_MODULE(MP_QSTR__tab5, tab5_module);
 
 #endif // MICROPY_HW_TAB5_TERM

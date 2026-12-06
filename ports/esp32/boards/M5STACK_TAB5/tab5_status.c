@@ -56,7 +56,8 @@
 extern const mp_obj_type_t machine_sdcard_type;
 
 static mp_obj_t import_attr(qstr module, qstr attr) {
-    mp_obj_t m = mp_import_name(module, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
+    // A non-empty fromlist makes it return the module itself, not its package.
+    mp_obj_t m = mp_import_name(module, mp_const_true, MP_OBJ_NEW_SMALL_INT(0));
     return mp_load_attr(m, attr);
 }
 
@@ -259,10 +260,10 @@ static mp_obj_t tab5_brightness(size_t n_args, const mp_obj_t *args) {
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_brightness_obj, 0, 1, tab5_brightness);
 
-// The volume belongs to tab5audio (frozen Python), so it is changed from the
+// The volume belongs to tab5.audio (frozen Python), so it is changed from the
 // MicroPython task.
 static mp_obj_t tab5_volume_cb(mp_obj_t step_in) {
-    mp_obj_t vol = import_attr(MP_QSTR_tab5audio, MP_QSTR_volume);
+    mp_obj_t vol = import_attr(MP_QSTR_tab5_dot_audio, MP_QSTR_volume);
     int v = mp_obj_get_int(mp_call_function_0(vol));
     v = (v + LEVEL_STEP / 2) / LEVEL_STEP * LEVEL_STEP + mp_obj_get_int(step_in) * LEVEL_STEP;
     v = v < 0 ? 0 : v > 100 ? 100 : v;

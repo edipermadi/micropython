@@ -17,6 +17,8 @@ set(MICROPY_SOURCE_BOARD
     ${MICROPY_BOARD_DIR}/tab5_camera.c
     ${MICROPY_BOARD_DIR}/tab5_status.c
     ${MICROPY_BOARD_DIR}/tab5_touch.c
+    ${MICROPY_BOARD_DIR}/tab5_sqlite.c
+    ${MICROPY_BOARD_DIR}/tab5_sqlite_lib.c
 )
 
 set(MICROPY_FROZEN_MANIFEST ${MICROPY_BOARD_DIR}/manifest.py)

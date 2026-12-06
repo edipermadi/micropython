@@ -1,9 +1,9 @@
 # Audio on the M5Stack Tab5: ES8388 codec, speaker amplifier and headphone
 # jack for output, ES7210 ADC with two microphones for input.
 #
-#   import tab5audio
-#   tab5audio.play_wav("/sd/song.wav", volume=60)
-#   tab5audio.record_wav("/sd/voice.wav", 5)
+#   from tab5 import audio
+#   audio.play_wav("/song.wav", volume=60)
+#   audio.record_wav("/voice.wav", 5)
 #
 # The ES8388 (I2C 0x10 on the system bus) runs as an I2S slave with
 # MCLK = 256 x sample rate and drives both the speaker amplifier and the

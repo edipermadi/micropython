@@ -80,6 +80,32 @@ it is asked from the terminal. Ctrl-C still raises KeyboardInterrupt, unless
 `curses.raw()` is on. Not there: terminfo, the mouse, `curses.panel` and
 `curses.textpad`; `getch()` returns non-ASCII keys as their UTF-8 bytes.
 
+`sqlite3` is SQLite 3.54.1 with the commonly used part of CPython's sqlite3
+module (DB-API 2.0) on top:
+
+```python
+import sqlite3
+con = sqlite3.connect('/notes.db')       # on the microSD card, or ':memory:'
+con.execute('CREATE TABLE IF NOT EXISTS note(id INTEGER PRIMARY KEY, text TEXT)')
+con.executemany('INSERT INTO note(text) VALUES(?)', [('one',), ('two',)])
+con.commit()
+for row in con.execute('SELECT id, text FROM note WHERE id > :n', {'n': 0}):
+    print(row)
+con.close()
+```
+
+`connect`, `Connection` (`execute`, `executemany`, `executescript`,
+`commit`, `rollback`, `close`, `with con:`), `Cursor` (`fetchone`,
+`fetchmany`, `fetchall`, iteration, `description`, `rowcount`,
+`lastrowid`), `sqlite3.Row` and the exception classes are there, as are
+`?` and `:name` parameters for int, float, str, bytes and None.
+Transactions work as in CPython by default: INSERT, UPDATE, DELETE and
+REPLACE begin one, `commit()` ends it. Ctrl-C stops a long query. A database
+has to be on a FAT filesystem (the card) and open in one connection at a
+time; SQLite's memory (1 MiB of page cache per connection at most) is in
+PSRAM. Not there: user-defined functions, adapters and converters,
+`backup()`, `iterdump()`, and the WAL journal mode.
+
 Pressing the BOOT button (GPIO35) also powers off, whether the REPL is idle
 or a program is running.
 
@@ -90,30 +116,36 @@ Keys on the keyboard, besides the ones the REPL uses:
 
 - Ctrl+L: clear the screen, keeping the line being typed (moved to the top).
 - Ctrl+Alt+S: the status bar (see above).
+- Ctrl+Alt+Q: power off. The status bar asks first: Y powers off (as
+  `tab5.poweroff()`), any other key cancels, as does no answer in 10 seconds.
 - Ctrl+Alt+Up / Ctrl+Alt+Down: screen brightness, in steps of 10%.
-- Ctrl+Alt+- / Ctrl+Alt++ (or =): speaker and headphone volume (`tab5audio`),
+- Ctrl+Alt+- / Ctrl+Alt++ (or =): speaker and headphone volume (`tab5.audio`),
   in steps of 10%; 0% mutes.
 
 Both show the new level at the top of the screen for two seconds. The
 backlight (GPIO22) is driven by MCPWM, so `machine.PWM` channels stay free;
 set it from Python with `tab5.brightness(percent)` rather than through the pin.
 
-Audio (the `tab5audio` module, frozen Python): the ES8388 codec drives the
+The board's own functions are in the `tab5` package: `tab5` itself has the
+display, terminal, touch, power and status functions, with the hardware in
+submodules, `tab5.audio` and `tab5.camera`.
+
+Audio (the `tab5.audio` module, frozen Python): the ES8388 codec drives the
 speaker and the headphone jack, and the ES7210 records from the two
 microphones. Both are I2S slaves on I2S 0; play and record can't run at the
 same time.
 
 ```python
-import tab5audio
-tab5audio.play_wav('/song.wav', volume=60)  # 16-bit PCM, mono or stereo
-tab5audio.volume(40)                           # 0 .. 100
-tab5audio.headphones()                         # True while plugged in
-tab5audio.record_wav('/memo.wav', 5)        # seconds, 16 kHz mono
-tab5audio.mic_gain(24)                         # dB, 0 .. 37.5
+from tab5 import audio
+audio.play_wav('/song.wav', volume=60)  # 16-bit PCM, mono or stereo
+audio.volume(40)                        # 0 .. 100
+audio.headphones()                      # True while plugged in
+audio.record_wav('/memo.wav', 5)        # seconds, 16 kHz mono
+audio.mic_gain(24)                      # dB, 0 .. 37.5
 ```
 
 The speaker is switched off while headphones are plugged in.
-`tab5audio.output(rate, channels)` and `tab5audio.mic_input(rate, channels)`
+`audio.output(rate, channels)` and `audio.mic_input(rate, channels)`
 return a set-up `machine.I2S` for streaming samples directly.
 
 Camera (`tab5.camera`): the SC202CS sensor's 1280x720 pictures at

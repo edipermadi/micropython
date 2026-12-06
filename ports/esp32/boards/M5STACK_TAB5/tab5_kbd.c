@@ -159,6 +159,31 @@ static const char *lookup_name(const uint8_t *s, size_t n) {
     return NULL;
 }
 
+// Ctrl+Alt+Q asks before powering off: Y then powers off, any other key
+// (or no answer for CONFIRM_MS) cancels. 0 while not asking.
+#define CONFIRM_MS          (10000)
+static TickType_t poweroff_asked_until;
+
+// Whether the key answers the power off question (and so is swallowed).
+static bool poweroff_answer(uint8_t mod, const uint8_t *chars, size_t n) {
+    if (poweroff_asked_until == 0) {
+        return false;
+    }
+    bool asking = (int32_t)(xTaskGetTickCount() - poweroff_asked_until) < 0;
+    poweroff_asked_until = 0;
+    if (!asking) {
+        // Too late: the question is gone, so this is an ordinary key.
+        return false;
+    }
+    if (!(mod & (MOD_CTRL | MOD_ALT)) && n == 1 && (chars[0] | 0x20) == 'y') {
+        tab5_term_show_status("Powering off...", CONFIRM_MS);
+        tab5_boot_button_pressed();
+    } else {
+        tab5_term_show_status("Power off cancelled", 1500);
+    }
+    return true;
+}
+
 static void handle_event(const uint8_t *buf, size_t len) {
     unsigned slot = event_log_next++ % EVENT_LOG_LEN;
     memcpy(event_log[slot].buf, buf, len);
@@ -167,6 +192,16 @@ static void handle_event(const uint8_t *buf, size_t len) {
     uint8_t mod = buf[0];
     const uint8_t *chars = buf + 1;
     size_t n = len - 1;
+    if (poweroff_answer(mod, chars, n)) {
+        return;
+    }
+    if ((mod & MOD_CTRL) && (mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 'q') {
+        // Ctrl+Alt+Q: power off, once confirmed.
+        tab5_term_wake();
+        tab5_term_show_status("Power off? Y = yes, any other key = no", CONFIRM_MS);
+        poweroff_asked_until = (xTaskGetTickCount() + pdMS_TO_TICKS(CONFIRM_MS)) | 1;
+        return;
+    }
     if ((mod & MOD_CTRL) && (mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 's') {
         // Ctrl+Alt+S shows the status bar.
         tab5_term_wake();
