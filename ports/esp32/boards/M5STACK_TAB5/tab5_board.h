@@ -76,6 +76,14 @@ uint16_t *tab5_term_framebuffer(void);
 bool tab5_term_wake(void);
 void tab5_term_set_blank_timeout(uint32_t seconds);
 uint32_t tab5_term_get_blank_timeout(void);
+// A bar of text over the top row, which goes away after ms milliseconds.
+void tab5_term_show_status(const char *text, uint32_t ms);
+
+// tab5_status.c: battery, SD card and Wi-Fi in the status bar. The keyboard
+// task calls tab5_status_key_pressed() for Ctrl+Alt+S.
+void tab5_status_key_pressed(void);
+extern const struct _mp_obj_fun_builtin_fixed_t tab5_battery_obj;
+extern const struct _mp_obj_fun_builtin_fixed_t tab5_status_obj;
 
 // Called from the keyboard task when the BOOT button is pressed.
 void tab5_boot_button_pressed(void);

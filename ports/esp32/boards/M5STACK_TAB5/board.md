@@ -27,6 +27,8 @@ tab5.size()            # (cols, rows)
 tab5.clear()
 tab5.term(False)       # stop mirroring the REPL to the display
 tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
+tab5.status()          # show the status bar (as Ctrl+Alt+S); returns its text
+tab5.battery()         # (percent, volts, mA), mA > 0 while charging
 tab5.panel()           # 'ILI9881C', 'ST7123' or 'ST7121'
 tab5.keyboard()        # keyboard firmware version, or None if not attached
 tab5.keyboard_leds((0, 0, 32), (32, 0, 0))   # the keyboard's two RGB LEDs
@@ -37,6 +39,12 @@ tab5.poweroff()        # switch off, accessory 5V too (deep sleep while on USB)
 The screen switches off after 5 minutes with no output and no key presses.
 Any output or a key on the keyboard switches it back on; that key is not
 typed. It stays on while `tab5.term(False)` is set or the camera preview runs.
+
+Ctrl+Alt+S on the keyboard shows a status bar over the top line for five
+seconds: battery level and voltage (and whether it is charging), the microSD
+card (its size and where it is mounted), and Wi-Fi (network, signal strength
+and IP address). The board has no card-detect switch, so a card that isn't
+mounted is found by trying it, which takes a fraction of a second.
 
 Pressing the BOOT button (GPIO35) also powers off, whether the REPL is idle
 or a program is running.
@@ -100,6 +108,7 @@ Pins and buses used by the firmware:
   free for `machine.I2C`.
 - ESP32-C6: SDIO slot 1 (CLK 12, CMD 13, D0-D3 11, 10, 9, 8), reset on GPIO15.
 - microSD: SDMMC slot 0 (`machine.SDCard()` defaults).
+- Battery: INA226 at 0x41 on the system I2C bus.
 - Audio: I2S 0 (MCLK 30, BCLK 27, LRCK 29, DOUT 26, DIN 28); ES8388 at 0x10
   and ES7210 at 0x40 on the system I2C bus.
 - Camera: MIPI-CSI (1 lane), 24MHz clock out on GPIO36, SC202CS at 0x36 on

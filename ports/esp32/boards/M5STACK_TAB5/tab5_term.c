@@ -64,6 +64,9 @@
 #define FRAME_MS        (20)
 #define BLINK_MS        (500)
 #define BLANK_S_DEFAULT (300) // switch the screen off after 5 idle minutes
+#define STATUS_MAX      (128)   // status bar cells, more than the widest row
+#define STATUS_FG       (15)    // bright white
+#define STATUS_BG       (17)    // dark blue from the colour cube
 
 #define DEFAULT_FG      (7)
 #define DEFAULT_BG      (0)
@@ -161,6 +164,9 @@ static struct {
     bool blanked;      // idle: backlight off and frame buffer black
     bool wake;         // a key was pressed: count as activity
     uint32_t blank_s;  // idle seconds before blanking, 0 for never
+    bool status_shown;    // the status bar covers the top row
+    TickType_t status_until;
+    cell_t status[STATUS_MAX];
     int rotation;
     int cols, rows;
     // Text grid, rows * cols cells (see cell_t).
@@ -688,6 +694,10 @@ static void render_pass(void) {
     // Output, a key, or someone else using the screen counts as activity.
     // On waking, the text is repainted before the backlight comes back on.
     bool waking = false;
+    if (term.status_shown && (int32_t)(now - term.status_until) >= 0) {
+        term.status_shown = false;
+        term.generation++;
+    }
     if (!term.enabled || term.paused || term.wake || term.generation != drawn_generation) {
         term.wake = false;
         last_activity = now;
@@ -717,6 +727,11 @@ static void render_pass(void) {
     int n = term.cols * term.rows;
     int cols = term.cols;
     memcpy(term.snap, term.cells, n * sizeof(cell_t));
+    static cell_t status_copy[STATUS_MAX];
+    bool status_snap = term.status_shown;
+    if (status_snap) {
+        memcpy(status_copy, term.status, cols * sizeof(cell_t));
+    }
     int cursor = -1;
     if (term.cursor_visible && blink_on) {
         int cx = term.cx < term.cols ? term.cx : term.cols - 1;
@@ -738,6 +753,10 @@ static void render_pass(void) {
     if (cursor >= 0) {
         cell_t c = term.snap[cursor];
         term.snap[cursor] = (c & ~CELL_COLOURS(0xff, 0xff)) | CELL_COLOURS(CELL_BG(c), CELL_FG(c));
+    }
+    // The status bar goes over the top row.
+    if (status_snap) {
+        memcpy(term.snap, status_copy, cols * sizeof(cell_t));
     }
 
     intptr_t lo = INTPTR_MAX, hi = -1;
@@ -862,6 +881,37 @@ void tab5_term_set_blank_timeout(uint32_t seconds) {
 
 uint32_t tab5_term_get_blank_timeout(void) {
     return term.blank_s;
+}
+
+// Show text (UTF-8) in a bar over the top row for ms milliseconds. It also
+// wakes the screen.
+void tab5_term_show_status(const char *text, uint32_t ms) {
+    if (term.lock == NULL) {
+        return;
+    }
+    cell_t blank = CELL_COLOURS(STATUS_FG, STATUS_BG) | GLYPH_SPACE;
+    cell_t bar[STATUS_MAX];
+    int n = 0;
+    bar[n++] = blank;
+    const uint8_t *s = (const uint8_t *)text;
+    while (*s && n < STATUS_MAX) {
+        uint32_t cp = *s++;
+        int more = cp >= 0xf0 ? 3 : cp >= 0xe0 ? 2 : cp >= 0xc0 ? 1 : 0;
+        cp &= more == 3 ? 0x07 : more == 2 ? 0x0f : more == 1 ? 0x1f : 0x7f;
+        for (; more > 0 && (*s & 0xc0) == 0x80; more--) {
+            cp = (cp << 6) | (*s++ & 0x3f);
+        }
+        bar[n++] = blank | glyph_for_cp(cp < 0x20 ? ' ' : cp);
+    }
+    while (n < STATUS_MAX) {
+        bar[n++] = blank;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    memcpy(term.status, bar, sizeof(bar));
+    term.status_shown = true;
+    term.status_until = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
+    term.generation++;
+    xSemaphoreGive(term.lock);
 }
 
 uint16_t *tab5_term_framebuffer(void) {
