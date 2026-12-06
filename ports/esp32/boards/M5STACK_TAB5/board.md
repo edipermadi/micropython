@@ -79,10 +79,10 @@ same time.
 
 ```python
 import tab5audio
-tab5audio.play_wav('/sd/song.wav', volume=60)  # 16-bit PCM, mono or stereo
+tab5audio.play_wav('/song.wav', volume=60)  # 16-bit PCM, mono or stereo
 tab5audio.volume(40)                           # 0 .. 100
 tab5audio.headphones()                         # True while plugged in
-tab5audio.record_wav('/sd/memo.wav', 5)        # seconds, 16 kHz mono
+tab5audio.record_wav('/memo.wav', 5)        # seconds, 16 kHz mono
 tab5audio.mic_gain(24)                         # dB, 0 .. 37.5
 ```
 
@@ -96,7 +96,7 @@ into PSRAM. Exposure and white balance adjust automatically.
 
 ```python
 from tab5 import camera
-camera.save('/sd/photo.jpg', 90)    # 1280x720 JPEG; returns its size
+camera.save('/photo.jpg', 90)    # 1280x720 JPEG; returns its size
 jpg = camera.jpeg(80)               # the same, as bytes
 px = camera.frame(320, 240)         # RGB565 pixels (like framebuf.RGB565)
 camera.frame(160, 120, buf=px)      # into an existing buffer
@@ -120,7 +120,7 @@ Pins and buses used by the firmware:
 - Keyboard: LP I2C (SDA 0, SCL 1), INT on GPIO50. Both HP I2C controllers stay
   free for `machine.I2C`.
 - ESP32-C6: SDIO slot 1 (CLK 12, CMD 13, D0-D3 11, 10, 9, 8), reset on GPIO15.
-- microSD: SDMMC slot 0 (`machine.SDCard()` defaults).
+- microSD: SDMMC slot 0 (`machine.SDCard()` defaults), mounted at `/`.
 - Battery: INA226 at 0x41 on the system I2C bus.
 - Touch: GT911 at 0x14 (or 0x5D), or the ST7123's at 0x55, on the system
   I2C bus; INT on GPIO23.
@@ -129,10 +129,20 @@ Pins and buses used by the firmware:
 - Camera: MIPI-CSI (1 lane), 24MHz clock out on GPIO36, SC202CS at 0x36 on
   the system I2C bus.
 
-Flash layout: a 4MiB app partition, and the remaining 12MiB as the filesystem.
-Earlier builds of this firmware had a 2MiB app partition, so when coming from
-one of them, copy your files off, erase the flash (`esptool erase-flash`) and
-flash this build. Otherwise the filesystem won't be found where it was.
+Storage: the microSD card is the filesystem, mounted at `/` at start-up, so
+`boot.py` and `main.py` are run from the card. The whole 16MiB flash is the
+app partition; there is no filesystem in flash. Without a card (or with an
+unformatted one) MicroPython starts with no filesystem. To format a card as
+FAT32 (this erases it), then remount it with Ctrl-D:
+
+```python
+import vfs, machine
+vfs.umount('/')                     # if it is mounted
+vfs.VfsFat.mkfs(machine.SDCard())
+```
+
+Earlier builds of this firmware kept a filesystem in flash; its files are not
+carried over, so copy them to the card first.
 
 This build is for ESP32-P4 revision v1.x chips, as fitted to the Tab5 it was
 developed on. `esptool chip-id` shows the revision of yours.

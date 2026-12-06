@@ -1,11 +1,11 @@
 # Partition table for the M5Stack Tab5 (16MiB flash).
-# A 4MiB app partition, to make room for the display, camera and audio code.
-# The remaining 12MiB of flash is the user filesystem, which MicroPython adds
-# as a "vfs" partition at start-up.
+# All of the flash after the partition table is the app partition. There is
+# no filesystem in flash: the microSD card is mounted at / instead (see
+# modules/tab5_boot.py).
 
 # Notes: the offset of the partition table itself is set in
 # $IDF_PATH/components/partition_table/Kconfig.projbuild.
 # Name,   Type, SubType, Offset,  Size, Flags
 nvs,      data, nvs,     0x9000,  0x6000,
 phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x3F0000,
+factory,  app,  factory, 0x10000, 0xFF0000,

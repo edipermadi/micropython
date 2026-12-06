@@ -14,5 +14,6 @@ CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y
 
 CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="MPY Tab5"
 
-# 4MiB app partition; the rest of the 16MiB flash is the filesystem.
+# The whole 16MiB flash is the app partition; the microSD card is the
+# filesystem.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/M5STACK_TAB5/partitions-tab5.csv"

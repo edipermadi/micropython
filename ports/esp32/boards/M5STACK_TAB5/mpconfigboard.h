@@ -8,6 +8,8 @@
 // microSD on SDMMC slot 0 with a 4-bit bus; slot 1 talks to the ESP32-C6.
 #define MICROPY_HW_SDMMC_DEFAULT_SLOT       (0)
 #define MICROPY_HW_SDMMC_DEFAULT_WIDTH      (4)
+// No filesystem in flash: tab5_boot.py mounts the microSD card at /.
+#define MICROPY_BOARD_FROZEN_BOOT_FILE      "tab5_boot.py"
 
 #define MICROPY_PY_MACHINE_I2S              (1)
 
