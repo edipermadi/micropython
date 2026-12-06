@@ -10,7 +10,7 @@
 from _tab5 import *
 
 
-_SUBMODULES = ("audio",)
+_SUBMODULES = ("audio", "imu", "rtc")
 
 
 def __getattr__(name):

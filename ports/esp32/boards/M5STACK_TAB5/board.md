@@ -40,6 +40,9 @@ tab5.clear()
 tab5.term(False)       # stop mirroring the REPL to the display (tab5.term() tells)
 tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
 tab5.status()          # show the status bar (as Ctrl+Alt+S); returns its text
+tab5.timezone('Asia/Singapore')   # kept over restarts; tab5.timezone() tells
+tab5.timezones('Asia/')           # the names known (IANA), all with no argument
+tab5.localtime()       # time.localtime() in that zone, + ('+08', 28800)
 tab5.battery()         # (percent, volts, mA), mA > 0 while charging
 tab5.brightness(60)    # backlight, 0 (off) .. 100
 tab5.touch()           # [(x, y), ...] points touched, [] when none
@@ -55,10 +58,11 @@ Any output or a key on the keyboard switches it back on; that key is not
 typed. It stays on while `tab5.term(False)` is set or the camera preview runs.
 
 Ctrl+Alt+S on the keyboard shows a status bar over the top line for five
-seconds: battery level and voltage (and whether it is charging), the microSD
-card (its size and where it is mounted), and Wi-Fi (network, signal strength
-and IP address). The board has no card-detect switch, so a card that isn't
-mounted is found by trying it, which takes a fraction of a second.
+seconds: the date and time (in `tab5.timezone()`), battery level and voltage
+(and whether it is charging), the microSD card (its size and where it is
+mounted), and Wi-Fi (network, signal strength and IP address). The board has
+no card-detect switch, so a card that isn't mounted is found by trying it,
+which takes a fraction of a second.
 
 `tab5.touch()` reads the touch screen: up to 5 points (GT911, ILI9881C
 panel) or 10 (ST7123/ST7121 panels), in pixels of the screen as
@@ -152,7 +156,7 @@ set it from Python with `tab5.brightness(percent)` rather than through the pin.
 
 The board's own functions are in the `tab5` package: `tab5` itself has the
 display, terminal, touch, power and status functions, with the hardware in
-submodules, `tab5.audio` and `tab5.camera`.
+submodules, `tab5.audio`, `tab5.camera`, `tab5.imu` and `tab5.rtc`.
 
 Audio (the `tab5.audio` module, frozen Python): the ES8388 codec drives the
 speaker and the headphone jack, and the ES7210 records from the two
@@ -194,6 +198,49 @@ camera.deinit()                     # stop and free the ~5.5MB of frames
 if the aspect ratio isn't 16:9. The camera starts on first use and keeps
 running (about 30 frames per second into PSRAM) until `camera.deinit()`.
 
+IMU (`tab5.imu`, frozen Python): the BMI270 accelerometer and gyroscope.
+
+```python
+from tab5 import imu
+imu.acceleration()          # (x, y, z) in g
+imu.gyro()                  # (x, y, z) in degrees per second
+(ax, ay, az), (gx, gy, gz) = imu.read()   # both, from the same sample
+imu.temperature()           # the chip's, in degrees Celsius
+imu.init(accel_range=8, gyro_range=500, rate=200)   # g, degrees/s, Hz
+imu.deinit()                # off (a few uA)
+```
+
+It is set up on first use (about 0.3 s: Bosch's 8 KB configuration is loaded
+into it). The defaults are +-4 g, +-2000 degrees/s and 100 samples a second;
+ranges are 2, 4, 8 or 16 g and 125, 250, 500, 1000 or 2000 degrees/s, rates
+25 to 1600 Hz. The axes are the chip's: standing on its stand in landscape
+(`tab5.rotation(3)`), gravity reads about +0.9 g on x and -0.5 g on z.
+
+Real-time clock (`tab5.rtc`): the RX8130CE keeps the date and time while
+the Tab5 is off, on its battery. At power-up the system clock is set from it,
+so `time.time()` and `time.localtime()` are right from the start.
+
+```python
+from tab5 import rtc
+rtc.datetime()          # (year, month, day, weekday, hours, minutes, seconds, 0)
+rtc.datetime((2026, 12, 6, 0, 19, 30, 0, 0))   # set the chip and the system clock
+rtc.ntp()               # both from the network (Wi-Fi connected), in UTC
+rtc.save()              # the system clock into the chip
+rtc.load()              # the chip into the system clock
+rtc.valid()             # False until it has been set (or if it lost power)
+```
+
+The tuples are as `machine.RTC().datetime()`'s (weekday 0 is Monday, and is
+worked out when setting). Setting `machine.RTC()` or calling
+`ntptime.settime()` doesn't change the chip: call `rtc.save()` after.
+Keep the chip and the system clock in UTC (as `rtc.ntp()` does):
+`time.time()`, `time.localtime()` and `time.gmtime()` are UTC, and
+`tab5.localtime()` and the status bar show local time, from
+`tab5.timezone()` (UTC until set), daylight saving included. The 484 zone
+names come from the IANA time zone database; `make_tz.py` makes
+`tab5_tz.h` from `/usr/share/zoneinfo`. `rtc.datetime()` is None while the
+chip has no time.
+
 Pins and buses used by the firmware:
 
 - System I2C (SDA 31, SCL 32): used during start-up to power the board through
@@ -204,6 +251,8 @@ Pins and buses used by the firmware:
 - ESP32-C6: SDIO slot 1 (CLK 12, CMD 13, D0-D3 11, 10, 9, 8), reset on GPIO15.
 - microSD: SDMMC slot 0 (`machine.SDCard()` defaults), mounted at `/`.
 - Battery: INA226 at 0x41 on the system I2C bus.
+- IMU: BMI270 at 0x68 on the system I2C bus.
+- RTC: RX8130CE at 0x32 on the system I2C bus.
 - Touch: GT911 at 0x14 (or 0x5D), or the ST7123's at 0x55, on the system
   I2C bus; INT on GPIO23.
 - Audio: I2S 0 (MCLK 30, BCLK 27, LRCK 29, DOUT 26, DIN 28); ES8388 at 0x10

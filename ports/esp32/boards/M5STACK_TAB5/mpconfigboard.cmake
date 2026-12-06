@@ -21,6 +21,7 @@ set(MICROPY_SOURCE_BOARD
     ${MICROPY_BOARD_DIR}/tab5_settings.c
     ${MICROPY_BOARD_DIR}/tab5_sqlite_lib.c
     ${MICROPY_BOARD_DIR}/tab5_emoji.c
+    ${MICROPY_BOARD_DIR}/tab5_tz.c
 )
 
 # The emoji pictures (made by make_emoji.py) go into flash as they are.

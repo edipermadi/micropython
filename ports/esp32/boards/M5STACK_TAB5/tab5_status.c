@@ -24,7 +24,8 @@
  * THE SOFTWARE.
  */
 
-// Status bar for the Tab5 terminal: battery, microSD card and Wi-Fi, shown
+// Status bar for the Tab5 terminal: date and time, battery, microSD card and
+// Wi-Fi, shown
 // over the top row for a few seconds by Ctrl+Alt+S or tab5.status(). Also
 // the brightness and volume keys, which show their level in the same bar.
 //
@@ -38,6 +39,7 @@
 #include "py/mphal.h"
 #include "extmod/vfs.h"
 #include "extmod/vfs_fat.h"
+#include "shared/timeutils/timeutils.h"
 #include "tab5_board.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -193,9 +195,28 @@ static void append_wifi(vstr_t *out) {
     }
 }
 
+// The local time (tab5.timezone()) by the system clock, which is set from
+// the RTC chip at power-up.
+static void append_clock(vstr_t *out) {
+    timeutils_struct_time_t tm;
+    tab5_local_time(&tm);
+    if (tm.tm_year < 2020) {
+        vstr_add_str(out, "Clock not set");
+        return;
+    }
+    static const char days[7][4] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+    static const char months[12][4] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    vstr_printf(out, "%s %d %s %02d:%02d", days[tm.tm_wday], tm.tm_mday, months[tm.tm_mon - 1],
+        tm.tm_hour, tm.tm_min);
+}
+
 static mp_obj_t show_status(void) {
     vstr_t out;
     vstr_init(&out, 96);
+    append_clock(&out);
+    vstr_add_str(&out, " │ ");
     append_battery(&out);
     vstr_add_str(&out, " │ ");
     append_sd(&out);

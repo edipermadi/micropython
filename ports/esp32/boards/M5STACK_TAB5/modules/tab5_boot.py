@@ -12,4 +12,18 @@ except OSError as e:
     # vfs.VfsFat.mkfs(machine.SDCard()); then press Ctrl-D.
     print("microSD card not mounted:", e)
 
+# The system clock starts at 2000-01-01 when the chip is powered or reset;
+# set it from the battery-backed RTC chip. (A soft reset or waking from deep
+# sleep keeps the system clock running, and it may have been set since.)
+import time
+
+if time.localtime()[0] < 2020:
+    try:
+        from tab5 import rtc
+
+        rtc.load()
+        del rtc
+    except Exception as e:
+        print("RTC:", e)
+
 gc.collect()

@@ -67,6 +67,13 @@ void tab5_setting_set(const char *key, int value);
 void tab5_settings_poll(void);
 void tab5_settings_flush(void);
 extern const struct _mp_obj_fun_builtin_var_t tab5_setting_obj;
+
+// Time zone (tab5_tz.c).
+struct _timeutils_struct_time_t;
+void tab5_local_time(struct _timeutils_struct_time_t *tm);
+extern const struct _mp_obj_fun_builtin_var_t tab5_timezone_obj;
+extern const struct _mp_obj_fun_builtin_var_t tab5_timezones_obj;
+extern const struct _mp_obj_fun_builtin_var_t tab5_localtime_obj;
 int tab5_backlight_get(void);
 void tab5_backlight_enable(bool on);
 
