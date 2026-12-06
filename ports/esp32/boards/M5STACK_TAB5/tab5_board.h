@@ -102,6 +102,8 @@ void tab5_touch_tick(void);
 int tab5_emoji_find(const uint32_t *seq, int len, bool *prefix);
 bool tab5_emoji_default(int index);
 const uint8_t *tab5_emoji_picture(int index, int size);
+bool tab5_term_has_glyph(uint32_t cp);
+extern const struct _mp_obj_fun_builtin_fixed_t tab5_segment_obj;
 // Lend the frame buffer to the camera preview and give it back.
 void tab5_term_pause(bool pause);
 uint16_t *tab5_term_framebuffer(void);

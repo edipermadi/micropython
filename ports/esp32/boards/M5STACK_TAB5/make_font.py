@@ -17,8 +17,8 @@ pixel (coverage 0..15), row by row, high nibble first. Needs Pillow
   elements and the DEC scan lines are drawn here to fill the cell exactly, so
   they tile without gaps; the rest come from the font.
 - The line height is what the ASCII and Latin-1 glyphs need (accented
-  capitals included, so nothing is cut or squashed); Meslo's box drawing
-  glyphs span it, so they still join up.
+  capitals included, so nothing is cut or squashed); box drawing strokes are
+  carried on to the cell's edges, so they still join up.
 
 The committed tab5_font.h was made from Meslo LG S (Nerd Font Mono patch) at
 20, 24, 28, 32 and 40 px:
@@ -116,6 +116,21 @@ def pack(img, w, top, h):
     return data
 
 
+def reach_edges(img, top, h):
+    """Box drawing: strokes that stop a pixel or two short of the top or
+    bottom of the cell are carried on to it, so vertical lines join up."""
+    px = img.load()
+    for edge, step in ((top, 1), (top + h - 1, -1)):
+        for x in range(img.width):
+            for k in (1, 2):
+                v = px[x, edge + k * step]
+                if v > 128:
+                    for j in range(k):
+                        px[x, edge + j * step] = max(px[x, edge + j * step], v)
+                    break
+    return img
+
+
 def write_glyph(out, data, stride, h, comment):
     out.write("    { // %s\n" % comment)
     for y in range(h):
@@ -156,6 +171,8 @@ def write_size(out, paths, px):
         cell = draw_block(cp, w, h) or draw_scan_line(cp, w, h)
         if cell is not None:
             data = pack(cell, w, 0, h)
+        elif 0x2500 <= cp < 0x2580:
+            data = pack(reach_edges(render(fonts[0], cp, w, full_h, asc), top, h), w, top, h)
         else:
             data = pack(render(fonts[0], cp, w, full_h, asc), w, top, h)
         write_glyph(out, data, stride, h, "U+%04X" % cp)

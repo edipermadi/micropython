@@ -9,6 +9,9 @@
 #
 # Not supported: terminfo, mouse, soft labels, resizing, curses.panel,
 # curses.textpad. getch() returns bytes; get_wch() decodes UTF-8.
+#
+# On the Tab5 an emoji (with its skin tone, joiners...) takes two cells, as on
+# its screen; inch() gives the first character of a cell.
 
 import sys
 import time
@@ -18,6 +21,21 @@ try:
     import micropython
 except ImportError:
     micropython = None
+
+try:
+    # How the Tab5's terminal puts text on the screen: emoji take two cells.
+    from _tab5 import _segment
+except ImportError:
+    _segment = None
+
+
+def _unpair(row, x):
+    """Before row[x] is overwritten: blank the other half of a wide character.
+    (A wide character is its text in one cell and "" in the next.)"""
+    if row[x] == "" and x > 0:
+        row[x - 1] = " "
+    if x + 1 < len(row) and row[x + 1] == "":
+        row[x + 1] = " "
 
 
 class error(Exception):
@@ -311,6 +329,11 @@ def doupdate():
         b = COLS - 1
         while vc[b] == pc[b] and va[b] == pa[b]:
             b -= 1
+        # Whole wide characters only (the terminal blanks a half overwritten).
+        if a > 0 and (vc[a] == "" or pc[a] == ""):
+            a -= 1
+        if b + 1 < COLS and (vc[b + 1] == "" or pc[b + 1] == ""):
+            b += 1
         if cy != r or cx != a:
             w("\x1b[%d;%dH" % (r + 1, a + 1))
         x = a
@@ -456,9 +479,12 @@ class window:
         self._touch[self._oy + y] = True
         self._changed = True
 
-    def _put(self, ch, a):
-        """Put one character at the cursor and advance; False at the end."""
+    def _put(self, ch, a, width=1):
+        """Put one character (width cells) at the cursor and advance; False
+        at the end."""
         y, x = self._y, self._x
+        if width != 1:
+            return self._put_wide(ch, a, width)
         if ch == "\n":
             self.clrtoeol()
             return self._newline()
@@ -480,12 +506,46 @@ class window:
                 if not self._put(c, a):
                     return False
             return True
-        self._ch[self._oy + y][self._ox + x] = ch
+        row = self._ch[self._oy + y]
+        _unpair(row, self._ox + x)
+        row[self._ox + x] = ch
         self._at[self._oy + y][self._ox + x] = a
         self._row_touched(y)
         if x + 1 < self._w:
             self._x = x + 1
             return True
+        return self._newline()
+
+    def _put_wide(self, ch, a, width):
+        y, x = self._y, self._x
+        if width == 0:
+            # Joins the character before (eg U+FE0F).
+            if x > 0:
+                row = self._ch[self._oy + y]
+                X = self._ox + x - 1
+                if row[X] == "" and x > 1:
+                    X -= 1
+                row[X] += ch
+                self._row_touched(y)
+            return True
+        if x + 1 >= self._w:
+            # No room for both halves: wrap, as the terminal does.
+            if not self._put(self._bgch, a):
+                return False
+            y, x = self._y, self._x
+            if x + 1 >= self._w:
+                return False
+        row, ats = self._ch[self._oy + y], self._at[self._oy + y]
+        X = self._ox + x
+        _unpair(row, X)
+        _unpair(row, X + 1)
+        row[X], row[X + 1] = ch, ""
+        ats[X] = ats[X + 1] = a
+        self._row_touched(y)
+        if x + 2 < self._w:
+            self._x = x + 2
+            return True
+        self._x = x + 1
         return self._newline()
 
     def _newline(self):
@@ -505,6 +565,9 @@ class window:
     def _fill(self, y, x0, x1):
         row_c, row_a = self._ch[self._oy + y], self._at[self._oy + y]
         o = self._ox
+        if x1 > x0:
+            _unpair(row_c, o + x0)
+            _unpair(row_c, o + x1 - 1)
         for x in range(o + x0, o + x1):
             row_c[x] = self._bgch
             row_a[x] = self._bgat
@@ -532,6 +595,11 @@ class window:
         a = self._cellattr(attr)
         if n >= 0:
             s = s[:n]
+        if _segment is not None and len(s.encode()) != len(s):
+            for ch, width in _segment(s):
+                if not self._put(ch, a, width):
+                    raise error("addstr() returned ERR")
+            return
         for ch in s:
             if not self._put(ch, a):
                 raise error("addstr() returned ERR")
@@ -684,6 +752,7 @@ class window:
 
     def _set(self, y, x, ch, attr=0):
         c, a = self._char(ch, attr)
+        _unpair(self._ch[self._oy + y], self._ox + x)
         self._ch[self._oy + y][self._ox + x] = c
         self._at[self._oy + y][self._ox + x] = self._cellattr(a)
         self._row_touched(y)
@@ -715,7 +784,7 @@ class window:
 
     def inch(self, *args):
         self._args(args, 0)
-        c = self._ch[self._oy + self._y][self._ox + self._x]
+        c = self._ch[self._oy + self._y][self._ox + self._x][:1] or " "
         a = self._at[self._oy + self._y][self._ox + self._x]
         return (ord(c) if ord(c) < 256 else ord("?")) | a
 
@@ -859,7 +928,18 @@ class window:
             if x1 <= x0:
                 continue
             o = self._ox
-            _vch[sy][self._bx + x0 : self._bx + x1] = self._ch[self._oy + y][o + x0 : o + x1]
+            vrow, L, R = _vch[sy], self._bx + x0, self._bx + x1
+            # Wide characters cut by the window's edges become blanks.
+            if L > 0 and vrow[L] == "":
+                vrow[L - 1] = " "
+            if R < COLS and vrow[R] == "":
+                vrow[R] = " "
+            src = self._ch[self._oy + y]
+            vrow[L:R] = src[o + x0 : o + x1]
+            if vrow[L] == "":
+                vrow[L] = " "
+            if R < COLS and o + x1 < len(src) and src[o + x1] == "":
+                vrow[R - 1] = " "
             _vat[sy][self._bx + x0 : self._bx + x1] = self._at[self._oy + y][o + x0 : o + x1]
             _vdirty[sy] = True
             if full:

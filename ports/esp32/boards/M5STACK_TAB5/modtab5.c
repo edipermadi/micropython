@@ -267,6 +267,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_font_size), MP_ROM_PTR(&tab5_font_size_obj) },
     { MP_ROM_QSTR(MP_QSTR_scroll), MP_ROM_PTR(&tab5_scroll_obj) },
     { MP_ROM_QSTR(MP_QSTR__setting), MP_ROM_PTR(&tab5_setting_obj) },
+    { MP_ROM_QSTR(MP_QSTR__segment), MP_ROM_PTR(&tab5_segment_obj) },
     { MP_ROM_QSTR(MP_QSTR_timezone), MP_ROM_PTR(&tab5_timezone_obj) },
     { MP_ROM_QSTR(MP_QSTR_timezones), MP_ROM_PTR(&tab5_timezones_obj) },
     { MP_ROM_QSTR(MP_QSTR_localtime), MP_ROM_PTR(&tab5_localtime_obj) },

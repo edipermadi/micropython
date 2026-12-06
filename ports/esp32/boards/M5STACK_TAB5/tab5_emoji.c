@@ -33,7 +33,7 @@
 // size the first time it is drawn, and kept in a cache in PSRAM.
 
 #include <string.h>
-#include "py/mpconfig.h"
+#include "py/runtime.h"
 #include "tab5_board.h"
 #include "esp_heap_caps.h"
 #include "lib/uzlib/uzlib.h"
@@ -191,5 +191,90 @@ const uint8_t *tab5_emoji_picture(int index, int size) {
     cache[slot].size = size;
     return cache[slot].rgba;
 }
+
+// ---------------------------------------------------------------------------
+// _tab5._segment(s): s as the terminal puts it on the screen, for curses:
+// [(text, width), ...], each text one cell (width 1), an emoji (2), or
+// nothing visible (0, eg a lone U+FE0F). The same rules as put_cp() in
+// tab5_term.c: what makes up an emoji, and which ones are shown as one.
+
+#define SEQ_MAX (16)
+
+static bool tail_drops(uint32_t cp) {
+    return cp == 0x200d || cp == 0x20e3 || (cp >= 0xe0020 && cp <= 0xe007f);
+}
+
+static void seg_emit(mp_obj_t list, const byte *start, const byte *end, int width) {
+    mp_obj_t t[2] = { mp_obj_new_str((const char *)start, end - start), MP_OBJ_NEW_SMALL_INT(width) };
+    mp_obj_list_append(list, mp_obj_new_tuple(2, t));
+}
+
+static mp_obj_t tab5_segment(mp_obj_t s_in) {
+    size_t len;
+    const byte *s = (const byte *)mp_obj_str_get_data(s_in, &len);
+    const byte *end = s + len;
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    const byte *drop_until = s; // a sequence's unused tail: joiners there vanish
+    const byte *p = s;
+    while (p < end) {
+        const byte *q = utf8_next_char(p);
+        uint32_t cp = utf8_get_char(p);
+        if (cp == 0xfe0f || cp == 0xfe0e || cp == 0x200d || (p < drop_until && tail_drops(cp))) {
+            seg_emit(list, p, q, 0);
+            p = q;
+            continue;
+        }
+        bool candidate = cp >= 0x80 || cp == '#' || cp == '*' || (cp >= '0' && cp <= '9');
+        bool prefix = false;
+        int e = candidate ? tab5_emoji_find(&cp, 1, &prefix) : -1;
+        if (e < 0 && !prefix) {
+            seg_emit(list, p, q, 1);
+            p = q;
+            continue;
+        }
+        int width = e >= 0 && (tab5_emoji_default(e) || !tab5_term_has_glyph(cp)) ? 2 : 1;
+        uint32_t seq[SEQ_MAX] = { cp };
+        int n = 1, shown = 1;
+        const byte *shown_end = q; // after the code points shown
+        const byte *r = q;
+        while (r < end) {
+            const byte *r2 = utf8_next_char(r);
+            uint32_t c = utf8_get_char(r);
+            if (c == 0xfe0f) {
+                if (shown == n) {
+                    bool pre;
+                    if (width == 1 && tab5_emoji_find(seq, n, &pre) >= 0) {
+                        width = 2;
+                    }
+                    shown_end = r2;
+                }
+                r = r2;
+                continue;
+            }
+            if (n == SEQ_MAX) {
+                break;
+            }
+            seq[n] = c;
+            bool pre;
+            int e2 = tab5_emoji_find(seq, n + 1, &pre);
+            if (e2 < 0 && !pre) {
+                break;
+            }
+            n++;
+            r = r2;
+            if (e2 >= 0) {
+                width = 2;
+                shown = n;
+                shown_end = r;
+            }
+        }
+        seg_emit(list, p, shown_end, width);
+        // What follows the emoji is put again by itself.
+        p = shown_end;
+        drop_until = r;
+    }
+    return list;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(tab5_segment_obj, tab5_segment);
 
 #endif // MICROPY_HW_TAB5_TERM

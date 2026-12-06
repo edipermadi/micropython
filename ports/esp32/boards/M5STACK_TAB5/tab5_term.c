@@ -1547,6 +1547,12 @@ void tab5_term_font_step(int step) {
     tab5_term_show_status(text, 2000);
 }
 
+// Whether the font has a glyph for cp (else the terminal shows '?', or the
+// emoji if there is one).
+bool tab5_term_has_glyph(uint32_t cp) {
+    return cp == '?' || glyph_for_cp(cp) != GLYPH_UNKNOWN;
+}
+
 void tab5_term_get_size(int *cols, int *rows) {
     *cols = term.cols;
     *rows = term.rows;
