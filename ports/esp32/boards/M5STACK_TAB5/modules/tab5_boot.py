@@ -26,4 +26,18 @@ if time.localtime()[0] < 2020:
     except Exception as e:
         print("RTC:", e)
 
+# Join the Wi-Fi network saved with tab5.setup() (or tab5.config.wifi()).
+# This doesn't wait: the connection is made in the background.
+try:
+    import _tab5
+
+    if _tab5._setting_str("wifi_ssid") is not None:
+        from tab5 import config
+
+        config.connect(wait=0)
+        del config
+    del _tab5
+except Exception as e:
+    print("Wi-Fi:", e)
+
 gc.collect()

@@ -67,6 +67,7 @@ void tab5_setting_set(const char *key, int value);
 void tab5_settings_poll(void);
 void tab5_settings_flush(void);
 extern const struct _mp_obj_fun_builtin_var_t tab5_setting_obj;
+extern const struct _mp_obj_fun_builtin_var_t tab5_setting_str_obj;
 
 // Time zone (tab5_tz.c).
 struct _timeutils_struct_time_t;
@@ -118,6 +119,8 @@ void tab5_term_show_status(const char *text, uint32_t ms);
 // tab5_status.c: battery, SD card and Wi-Fi in the status bar. The keyboard
 // task calls tab5_status_key_pressed() for Ctrl+Alt+S.
 void tab5_status_key_pressed(void);
+// Ctrl+Alt+C: the settings screen, if the REPL is at its prompt.
+void tab5_settings_key_pressed(void);
 // Ctrl+Alt+Up/Down and Ctrl+Alt+-/+: brightness and volume in steps.
 void tab5_brightness_key_pressed(int step);
 void tab5_volume_key_pressed(int step);

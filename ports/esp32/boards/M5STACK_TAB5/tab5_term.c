@@ -559,6 +559,8 @@ static void reset_state(void) {
 }
 
 #define FONT_SETTING    "font"
+#define ROT_SETTING     "rotation"
+#define BLANK_SETTING   "blank_after"
 
 // The biggest font size no bigger than px (the smallest if all are).
 static int font_index(int px) {
@@ -1270,9 +1272,10 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.fb = fb;
     term.cursor_visible = true;
     term.font = &fonts[font_index(tab5_setting_get(FONT_SETTING, fonts[0].px))];
-    set_geometry(MICROPY_HW_TAB5_TERM_ROTATION);
+    set_geometry(tab5_setting_get(ROT_SETTING, MICROPY_HW_TAB5_TERM_ROTATION) & 3);
     term.generation = 1;
-    term.blank_s = BLANK_S_DEFAULT;
+    int blank_s = tab5_setting_get(BLANK_SETTING, BLANK_S_DEFAULT);
+    term.blank_s = blank_s < 0 ? BLANK_S_DEFAULT : blank_s;
     term.enabled = true;
     // Below the MicroPython task's priority would starve the display while
     // Python runs a busy loop, so run just above it; it sleeps between frames.
@@ -1435,6 +1438,9 @@ void tab5_term_set_blank_timeout(uint32_t seconds) {
     term.blank_s = seconds;
     term.wake = true; // restart the idle time
     xSemaphoreGive(term.lock);
+    if (tab5_setting_get(BLANK_SETTING, BLANK_S_DEFAULT) != (int)seconds) {
+        tab5_setting_set(BLANK_SETTING, seconds); // kept over restarts
+    }
 }
 
 uint32_t tab5_term_get_blank_timeout(void) {
@@ -1485,6 +1491,9 @@ void tab5_term_set_rotation(int rotation) {
     set_geometry(rotation);
     term.generation++;
     xSemaphoreGive(term.lock);
+    if (tab5_setting_get(ROT_SETTING, MICROPY_HW_TAB5_TERM_ROTATION) != rotation) {
+        tab5_setting_set(ROT_SETTING, rotation); // kept over restarts
+    }
 }
 
 int tab5_term_get_rotation(void) {

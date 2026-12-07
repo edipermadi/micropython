@@ -32,13 +32,13 @@ The `tab5` module:
 
 ```python
 import tab5
-tab5.rotation(3)       # 0/2 portrait, 1/3 landscape (clears the screen)
+tab5.rotation(3)       # 0/2 portrait, 1/3 landscape (clears the screen); kept
 tab5.size()            # (cols, rows)
 tab5.font_size(28)     # 20 (default), 24, 28, 32 or 40 px; kept over restarts
 tab5.scroll(100)       # scroll back 100 lines (0: live); output scrolls back down
 tab5.clear()
 tab5.term(False)       # stop mirroring the REPL to the display (tab5.term() tells)
-tab5.blank_after(60)   # idle seconds before the screen goes off (0: never)
+tab5.blank_after(60)   # idle seconds before the screen goes off (0: never); kept
 tab5.status()          # show the status bar (as Ctrl+Alt+S); returns its text
 tab5.timezone('Asia/Singapore')   # kept over restarts; tab5.timezone() tells
 tab5.timezones('Asia/')           # the names known (IANA), all with no argument
@@ -51,7 +51,69 @@ tab5.keyboard()        # keyboard firmware version, or None if not attached
 tab5.keyboard_leds((0, 0, 32), (32, 0, 0))   # the keyboard's two RGB LEDs
 tab5.keyboard_events() # last raw key events, eg [(0, b'enter')]
 tab5.poweroff()        # switch off, accessory 5V too (deep sleep while on USB)
+tab5.setup()           # the settings screen (below), as Ctrl+Alt+C
 ```
+
+Settings: Ctrl+Alt+C on the keyboard at the `>>>` prompt (or
+`tab5.setup()`) opens a full-screen settings screen (curses), on the Tab5's
+screen and over USB:
+
+```
+ Tab5 Settings
+ Brightness ██████░░░░  60%
+ Volume     ████░░░░░░  40%
+ Font size  20 px  (106x27)
+ Rotation   3  landscape
+ Screen off after 5 min
+ Time zone  Asia/Singapore
+ Wi-Fi      MyNet  192.168.1.23
+ ↑↓ choose  ←→ change  Enter open  Esc close
+```
+
+Up/Down choose, Left/Right (or -/+) change, Esc or Q closes. Each change takes
+effect and is kept over restarts straight away. Enter on Time zone opens the
+list of zones (type to narrow it down); on Wi-Fi it scans, and Enter on a
+network asks for its password (shown as `*`) and connects. The network is
+only saved if it connects (a wrong password isn't kept). "Other network..."
+is for a hidden one; "Disconnect" and "Forget" are there too. A new font size
+or rotation redraws the screen in its new size (a rotation clears the REPL's
+screen, as `tab5.rotation()` does).
+
+The key opens the screen only at the prompt: while a program runs, the status
+bar says so instead. The line being typed at the prompt is still there
+afterwards. Ctrl+Alt+Up/Down and the other keys handled by the firmware still
+work while it is open, except that when it was opened with Ctrl+Alt+C the
+volume keys take effect when it closes.
+
+`tab5.config.cli()` is the same as a `config>` command prompt, for a
+terminal where a full screen is awkward; `help` lists the commands:
+
+```
+config> show
+config> brightness 80
+config> font 28                    # 20, 24, 28, 32 or 40
+config> wifi set "My Net"          # asks for the password, shown as ***
+config> timezone Europe/Berlin     # "timezone list Europe/" for the names
+config> quit
+```
+
+The same from a program:
+
+```python
+from tab5 import config
+config.run("brightness 80")     # one command, as at the prompt
+config.join("MyNet", "secret")  # connect, and save it unless that failed
+config.wifi("MyNet", "secret")  # save, then connect (True once connected)
+config.wifi()                   # ('MyNet', True): the network, password set?
+config.connect()                # the network saved; waits up to 15 s
+config.wifi_forget()
+config.settings()               # all of them, as a dict
+config.show()
+```
+
+The network and password are kept in NVS (in flash, not encrypted). At
+start-up, before `boot.py`, the Tab5 starts joining it without waiting, so
+`network.WLAN(network.STA_IF).isconnected()` becomes True a few seconds later.
 
 The screen switches off after 5 minutes with no output and no key presses.
 Any output or a key on the keyboard switches it back on; that key is not
@@ -141,6 +203,7 @@ Keys on the keyboard, besides the ones the REPL uses:
   size is kept over restarts. A program already running full-screen (curses)
   doesn't see the new size until it starts again.
 - Ctrl+Alt+S: the status bar (see above).
+- Ctrl+Alt+C: the settings screen (see above), at the `>>>` prompt.
 - Ctrl+Alt+Q: power off. The status bar asks first: Y powers off (as
   `tab5.poweroff()`), any other key cancels, as does no answer in 10 seconds.
 - Ctrl+Alt+Up / Ctrl+Alt+Down: screen brightness, in steps of 10%.

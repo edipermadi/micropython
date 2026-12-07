@@ -202,6 +202,13 @@ static void handle_event(const uint8_t *buf, size_t len) {
         poweroff_asked_until = (xTaskGetTickCount() + pdMS_TO_TICKS(CONFIRM_MS)) | 1;
         return;
     }
+    if ((mod & MOD_CTRL) && (mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 'c') {
+        // Ctrl+Alt+C: the settings screen.
+        tab5_term_wake();
+        tab5_term_view_live();
+        tab5_settings_key_pressed();
+        return;
+    }
     if ((mod & MOD_CTRL) && (mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 's') {
         // Ctrl+Alt+S shows the status bar.
         tab5_term_wake();

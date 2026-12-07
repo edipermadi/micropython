@@ -40,6 +40,8 @@
 #include "extmod/vfs.h"
 #include "extmod/vfs_fat.h"
 #include "shared/timeutils/timeutils.h"
+#include "shared/runtime/interrupt_char.h"
+#include "shared/runtime/pyexec.h"
 #include "tab5_board.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -57,6 +59,8 @@
 
 extern const mp_obj_type_t machine_sdcard_type;
 
+// A dotted module name is made with qstr_from_str(): MP_QSTR_a_dot_b isn't
+// turned into "a.b" unless the string is declared in a qstrdefs file.
 static mp_obj_t import_attr(qstr module, qstr attr) {
     // A non-empty fromlist makes it return the module itself, not its package.
     mp_obj_t m = mp_import_name(module, mp_const_true, MP_OBJ_NEW_SMALL_INT(0));
@@ -284,7 +288,7 @@ MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_brightness_obj, 0, 1, tab5_brightness);
 // The volume belongs to tab5.audio (frozen Python), so it is changed from the
 // MicroPython task.
 static mp_obj_t tab5_volume_cb(mp_obj_t step_in) {
-    mp_obj_t vol = import_attr(MP_QSTR_tab5_dot_audio, MP_QSTR_volume);
+    mp_obj_t vol = import_attr(qstr_from_str("tab5.audio"), MP_QSTR_volume);
     int v = mp_obj_get_int(mp_call_function_0(vol));
     v = (v + LEVEL_STEP / 2) / LEVEL_STEP * LEVEL_STEP + mp_obj_get_int(step_in) * LEVEL_STEP;
     v = v < 0 ? 0 : v > 100 ? 100 : v;
@@ -296,6 +300,55 @@ static MP_DEFINE_CONST_FUN_OBJ_1(tab5_volume_cb_obj, tab5_volume_cb);
 
 void tab5_volume_key_pressed(int step) {
     mp_sched_schedule(MP_OBJ_FROM_PTR(&tab5_volume_cb_obj), MP_OBJ_NEW_SMALL_INT(step));
+    mp_hal_wake_main_task();
+}
+
+// ---------------------------------------------------------------------------
+// Ctrl+Alt+C: the settings screen (tab5._setup, frozen Python, curses).
+//
+// It reads the keyboard itself, so it is only opened at the >>> prompt: in
+// the friendly REPL with Ctrl-C not set to interrupt (it is while a program
+// runs). The callback then runs inside the REPL's wait for a key, and the
+// line being typed is still there afterwards (curses draws on the alternate
+// screen).
+
+#define SETTINGS_BUSY_MS    (3000)
+
+// Set from the key press until the screen has closed, so pressing the key
+// again while it is open doesn't open it again afterwards.
+static volatile bool settings_busy;
+
+static mp_obj_t tab5_settings_cb(mp_obj_t arg) {
+    (void)arg;
+    bool shown = false;
+    if (pyexec_mode_kind == PYEXEC_MODE_FRIENDLY_REPL && mp_interrupt_char == -1) {
+        nlr_buf_t nlr;
+        if (nlr_push(&nlr) == 0) {
+            mp_obj_t key = import_attr(qstr_from_str("tab5._setup"), MP_QSTR_key);
+            shown = mp_obj_is_true(mp_call_function_0(key));
+            nlr_pop();
+        } else {
+            settings_busy = false;
+            nlr_jump(nlr.ret_val);
+        }
+    }
+    settings_busy = false;
+    if (!shown) {
+        tab5_term_show_status("Settings: at the >>> prompt (or tab5.setup())", SETTINGS_BUSY_MS);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(tab5_settings_cb_obj, tab5_settings_cb);
+
+void tab5_settings_key_pressed(void) {
+    if (settings_busy) {
+        return;
+    }
+    settings_busy = true;
+    if (!mp_sched_schedule(MP_OBJ_FROM_PTR(&tab5_settings_cb_obj), mp_const_none)) {
+        settings_busy = false;
+        return;
+    }
     mp_hal_wake_main_task();
 }
 

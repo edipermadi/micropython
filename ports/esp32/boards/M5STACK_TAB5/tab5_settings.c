@@ -25,7 +25,8 @@
  */
 
 // Settings kept over restarts (the screen brightness, the volume), as
-// integers in NVS, namespace "tab5".
+// integers in NVS, namespace "tab5". Strings (the Wi-Fi network and
+// password) are there too, written straight away (_setting_str).
 //
 // A change is written SAVE_DELAY_MS after the last one, so holding down a
 // brightness key doesn't write the flash at every step. The writing is done
@@ -34,6 +35,7 @@
 
 #include <string.h>
 #include "py/runtime.h"
+#include "py/mperrno.h"
 #include "tab5_board.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -45,7 +47,7 @@
 
 #define NAMESPACE       "tab5"
 #define SAVE_DELAY_MS   (1000)
-#define PENDING_MAX     (4)
+#define PENDING_MAX     (8)
 #define KEY_MAX         (15)    // NVS's limit
 
 static const char *TAG = "tab5_settings";
@@ -173,5 +175,62 @@ static mp_obj_t tab5_setting(size_t n_args, const mp_obj_t *args) {
     return mp_const_none;
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_setting_obj, 1, 2, tab5_setting);
+
+// _tab5._setting_str(key[, value]): a string setting (the Wi-Fi network and
+// password). Get returns None if never set; set writes NVS straight away;
+// set to None erases it. For frozen Python (tab5.config).
+static mp_obj_t tab5_setting_str(size_t n_args, const mp_obj_t *args) {
+    const char *key = mp_obj_str_get_str(args[0]);
+    if (strlen(key) > KEY_MAX) {
+        mp_raise_ValueError(MP_ERROR_TEXT("key too long"));
+    }
+    nvs_handle_t h;
+    if (n_args == 1) {
+        mp_obj_t result = mp_const_none;
+        if (nvs_open(NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            size_t len = 0;
+            if (nvs_get_str(h, key, NULL, &len) == ESP_OK && len > 0) {
+                vstr_t vstr;
+                vstr_init_len(&vstr, len);
+                if (nvs_get_str(h, key, vstr.buf, &len) == ESP_OK) {
+                    vstr.len = len - 1; // without the terminating 0
+                    result = mp_obj_new_str_from_vstr(&vstr);
+                } else {
+                    vstr_clear(&vstr);
+                }
+            }
+            nvs_close(h);
+        }
+        return result;
+    }
+    const char *value = NULL;
+    if (args[1] != mp_const_none) {
+        size_t len;
+        value = mp_obj_str_get_data(args[1], &len);
+        if (len != strlen(value) || len > 255) {
+            mp_raise_ValueError(MP_ERROR_TEXT("bad value"));
+        }
+    }
+    esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        if (value != NULL) {
+            err = nvs_set_str(h, key, value);
+        } else {
+            err = nvs_erase_key(h, key);
+            if (err == ESP_ERR_NVS_NOT_FOUND) {
+                err = ESP_OK;
+            }
+        }
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        mp_raise_OSError(err == ESP_ERR_NVS_NOT_ENOUGH_SPACE ? MP_ENOSPC : MP_EIO);
+    }
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_setting_str_obj, 1, 2, tab5_setting_str);
 
 #endif // MICROPY_HW_TAB5_TERM
