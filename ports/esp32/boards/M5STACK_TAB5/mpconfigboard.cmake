@@ -16,6 +16,7 @@ set(MICROPY_SOURCE_BOARD
     ${MICROPY_BOARD_DIR}/tab5_term.c
     ${MICROPY_BOARD_DIR}/tab5_camera.c
     ${MICROPY_BOARD_DIR}/tab5_jpeg.c
+    ${MICROPY_BOARD_DIR}/tab5_fb.c
     ${MICROPY_BOARD_DIR}/tab5_status.c
     ${MICROPY_BOARD_DIR}/tab5_touch.c
     ${MICROPY_BOARD_DIR}/tab5_sqlite.c

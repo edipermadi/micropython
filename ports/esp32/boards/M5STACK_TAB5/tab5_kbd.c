@@ -254,8 +254,13 @@ static void handle_event(const uint8_t *buf, size_t len) {
         }
     }
     if (mod & MOD_CTRL && !(mod & MOD_ALT) && n == 1 && (chars[0] | 0x20) == 'l') {
-        // Ctrl+L clears the screen (the REPL ignores it anyway).
+        // Ctrl+L clears the screen (the REPL ignores it anyway); while a
+        // script has the screen (tab5.display), it gives it back instead.
         tab5_term_wake();
+        if (tab5_display_is_open()) {
+            tab5_display_release();
+            return;
+        }
         tab5_term_view_live();
         tab5_term_clear_keep_line();
         return;

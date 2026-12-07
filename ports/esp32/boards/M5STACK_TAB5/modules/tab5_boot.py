@@ -4,6 +4,10 @@
 import gc
 import machine
 import vfs
+import _tab5
+
+# A soft reset gives the screen back to the terminal if a script had it.
+_tab5.display.close()
 
 try:
     vfs.mount(machine.SDCard(), "/")

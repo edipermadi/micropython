@@ -43,3 +43,10 @@ void tab5_board_startup(void);
 void tab5_term_tx_strn(const char *str, size_t len);
 #define MICROPY_BOARD_STARTUP               tab5_board_startup
 #define MICROPY_BOARD_STDOUT_TX_STRN        tab5_term_tx_strn
+
+// tab5.display gives the screen back to the terminal when the code that had
+// it ends with an exception (Ctrl-C included), so the traceback is seen.
+#include <stdbool.h>
+void tab5_display_after_exec(bool failed);
+#define MICROPY_BOARD_AFTER_PYTHON_EXEC(input_kind, exec_flags, ret_val, ret) \
+    tab5_display_after_exec(*(ret) != PYEXEC_NORMAL_EXIT)

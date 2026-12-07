@@ -5,6 +5,7 @@
 #
 #   tab5.audio   speaker, headphones and microphones (ES8388, ES7210)
 #   tab5.config  settings kept over restarts, and the config> prompt
+#   tab5.display the screen as a framebuf.FrameBuffer, for drawing
 #
 # Submodules load on first use, so "import tab5" stays cheap.
 

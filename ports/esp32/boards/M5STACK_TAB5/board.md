@@ -201,6 +201,8 @@ board restarts from the beginning when it wakes.
 Keys on the keyboard, besides the ones the REPL uses:
 
 - Ctrl+L: clear the screen, keeping the line being typed (moved to the top).
+  While a script has the screen (`tab5.display`), it gives it back to the
+  terminal instead.
 - Ctrl+Up / Ctrl+Down: scroll back or forward a line; Ctrl+Home / Ctrl+End:
   a page. The last 1000 lines that went off the top are kept (not what
   full-screen programs draw); a bar at the top shows how far back you are.
@@ -230,7 +232,8 @@ set it from Python with `tab5.brightness(percent)` rather than through the pin.
 The board's own functions are in the `tab5` package: `tab5` itself has the
 display, terminal, touch, power and status functions, with the hardware in
 submodules, `tab5.audio`, `tab5.camera`, `tab5.jpeg`, `tab5.imu` and
-`tab5.rtc`.
+`tab5.rtc`, and
+`tab5.display` to draw on the screen.
 
 Audio (the `tab5.audio` module, frozen Python): the ES8388 codec drives the
 speaker and the headphone jack, and the ES7210 records from the two
@@ -292,6 +295,53 @@ progressive ones), colour or grey, up to 16383 pixels a side; the decoded
 picture (2 bytes a pixel) has to fit in PSRAM: a 4000x3000 photo takes
 about 1 s. The camera starts on first use and keeps
 running (about 30 frames per second into PSRAM) until `camera.deinit()`.
+
+Drawing (`tab5.display`): the screen as a `framebuf.FrameBuffer`, for
+scripts that draw their own pictures:
+
+```python
+from tab5 import display
+import framebuf
+
+fb = display.open()              # the terminal stops drawing
+w, h = display.size()            # 1280x720 in landscape, 720x1280 in portrait
+fb.fill(display.BLACK)
+fb.fill_rect(100, 100, 400, 200, display.rgb(255, 128, 0), True)
+fb.ellipse(w // 2, h // 2, 150, 100, display.CYAN, True)
+fb.text("hello", 120, 180, display.WHITE)
+display.show()                   # all of it to the screen
+fb.rect(10, 10, 50, 50, display.RED)
+display.show(10, 10, 50, 50)     # just the part that changed
+display.close()                  # the terminal comes back
+```
+
+`open()` gives a FrameBuffer (RGB565) the size of the screen as
+`tab5.rotation()` turns it, or as `open(rotation)` says. Everything
+`framebuf` has works on it: `fill`, `pixel`, `hline`, `vline`, `line`,
+`rect`, `ellipse`, `poly`, `text` (8x8 pixels), `scroll` and `blit`. It is
+drawn on in memory; `show()` copies it, or the rectangle
+`show(x, y, w, h)`, to the screen through the PPA, turned the right way, so
+a frame is never seen half drawn. A full screen takes about 45 ms (20 frames
+a second); a small part, well under a millisecond. `display.rgb(r, g, b)`
+makes a colour, and `BLACK`, `WHITE`, `RED`, `GREEN`, `BLUE`, `YELLOW`,
+`CYAN` and `MAGENTA` are there. `tab5.touch()` gives points in the same
+coordinates (with the terminal's rotation).
+
+The terminal comes back (and shows what was printed meanwhile) on
+`display.close()`, Ctrl+L on the keyboard, a soft reset, or when the
+program ends with an exception (Ctrl-C included), so its traceback can be
+seen. A program that ends normally leaves its picture up. Another `show()`
+takes the screen again. The buffer (1.8 MB of PSRAM) is made the first time
+and kept, so drawings survive a `close()`.
+
+A JPEG picture can be drawn in with `tab5.jpeg`:
+
+```python
+from tab5 import jpeg
+pw, ph, px = jpeg.decode('/photo.jpg', width=400)
+fb.blit(framebuf.FrameBuffer(px, pw, ph, framebuf.RGB565), 20, 20)
+display.show()
+```
 
 IMU (`tab5.imu`, frozen Python): the BMI270 accelerometer and gyroscope.
 

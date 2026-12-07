@@ -1,0 +1,311 @@
+/*
+ * This file is part of the MicroPython project, http://micropython.org/
+ *
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2026 Edi Permadi
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+// The tab5.display module: the screen as a framebuf.FrameBuffer.
+//
+// Scripts draw into a buffer of their own (RGB565, in PSRAM), the size of
+// the screen as tab5.rotation() turns it, eg 1280x720 in landscape. show()
+// copies it, or a part of it, to the panel's frame buffer through the PPA,
+// which turns it the right way round (the panel itself is 720x1280
+// portrait). The terminal stops drawing while the display is open.
+//
+// The display closes by itself (the terminal comes back) when the program
+// that opened it ends with an exception, Ctrl-C included, so the traceback
+// can be seen; and on Ctrl+L, or a soft reset. A program that ends normally
+// leaves its picture on the screen until then, or until display.close().
+
+#include <string.h>
+
+#include "py/runtime.h"
+#include "py/mperrno.h"
+#include "tab5_board.h"
+
+#include "esp_heap_caps.h"
+#include "esp_cache.h"
+#include "esp_log.h"
+#include "driver/ppa.h"
+
+#if MICROPY_HW_TAB5_TERM
+
+static const char *TAG = "tab5_fb";
+
+#define PANEL_W     (TAB5_LCD_H_RES)    // 720
+#define PANEL_H     (TAB5_LCD_V_RES)    // 1280
+#define FB_BYTES    (PANEL_W * PANEL_H * 2)
+#define FB_ALIGN    (128)               // a cache line, at least
+
+static ppa_client_handle_t ppa;
+// The scripts' buffer. Allocated on first use and kept: FrameBuffers made
+// from it may outlive a close() or a soft reset.
+static uint16_t *buf;
+static int rotation;            // that the buffer is drawn in
+static volatile bool is_open;   // the terminal is paused for us
+
+static void check(esp_err_t err, const char *what) {
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "%s: %s", what, esp_err_to_name(err));
+        if (err == ESP_ERR_NO_MEM) {
+            mp_raise_type(&mp_type_MemoryError);
+        }
+        mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("%s: %s"), what, esp_err_to_name(err));
+    }
+}
+
+static void logical_size(int r, int *w, int *h) {
+    *w = (r & 1) ? PANEL_H : PANEL_W;
+    *h = (r & 1) ? PANEL_W : PANEL_H;
+}
+
+// Give the screen back to the terminal. Safe from any task.
+void tab5_display_release(void) {
+    if (is_open) {
+        is_open = false;
+        tab5_term_pause(false);
+    }
+}
+
+// After code run by the REPL (or boot.py, main.py): close if it failed.
+void tab5_display_after_exec(bool failed) {
+    if (failed) {
+        tab5_display_release();
+    }
+}
+
+bool tab5_display_is_open(void) {
+    return is_open;
+}
+
+// Pause the terminal. Done again for each show(), as jpeg.show() and the
+// camera preview hand the screen back to the terminal when they end.
+static void take_screen(void) {
+    tab5_term_pause(true);
+    is_open = true;
+}
+
+// display.open(rotation=None) -> FrameBuffer: the screen, rotated as the
+// terminal is (or as rotation says, 0..3). Its contents are kept from the
+// last time; the screen shows the terminal until the first show().
+static mp_obj_t display_open(size_t n_args, const mp_obj_t *args) {
+    int r = tab5_term_get_rotation();
+    if (n_args > 0 && args[0] != mp_const_none) {
+        r = mp_obj_get_int(args[0]);
+        if (r < 0 || r > 3) {
+            mp_raise_ValueError(MP_ERROR_TEXT("rotation must be 0..3"));
+        }
+    }
+    if (tab5_term_framebuffer() == NULL) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("no display"));
+    }
+    if (buf == NULL) {
+        buf = heap_caps_aligned_calloc(FB_ALIGN, 1, FB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (buf == NULL) {
+            mp_raise_type(&mp_type_MemoryError);
+        }
+    }
+    if (ppa == NULL) {
+        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_SRM };
+        check(ppa_register_client(&cfg, &ppa), "PPA");
+    }
+    rotation = r;
+    int w, h;
+    logical_size(r, &w, &h);
+    // framebuf.FrameBuffer(bytearray over buf, w, h, framebuf.RGB565)
+    mp_obj_t framebuf = mp_import_name(MP_QSTR_framebuf, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
+    mp_obj_t fb_args[4] = {
+        mp_obj_new_bytearray_by_ref(FB_BYTES, buf),
+        MP_OBJ_NEW_SMALL_INT(w),
+        MP_OBJ_NEW_SMALL_INT(h),
+        mp_load_attr(framebuf, MP_QSTR_RGB565),
+    };
+    mp_obj_t fb = mp_call_function_n_kw(mp_load_attr(framebuf, MP_QSTR_FrameBuffer), 4, 0, fb_args);
+    take_screen();
+    return fb;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_open_obj, 0, 1, display_open);
+
+// display.show(x=0, y=0, w=None, h=None): copy the buffer (or that part of
+// it) to the screen. Takes the screen back if Ctrl+L gave it away.
+static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
+    if (buf == NULL || ppa == NULL) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("display not open"));
+    }
+    int lw, lh;
+    logical_size(rotation, &lw, &lh);
+    int x = n_args > 0 ? mp_obj_get_int(args[0]) : 0;
+    int y = n_args > 1 ? mp_obj_get_int(args[1]) : 0;
+    int w = n_args > 2 && args[2] != mp_const_none ? mp_obj_get_int(args[2]) : lw - x;
+    int h = n_args > 3 && args[3] != mp_const_none ? mp_obj_get_int(args[3]) : lh - y;
+    // Clip to the screen.
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > lw) {
+        w = lw - x;
+    }
+    if (y + h > lh) {
+        h = lh - y;
+    }
+    take_screen();
+    if (w <= 0 || h <= 0) {
+        return mp_const_none;
+    }
+    // Where the block lands on the panel, as the terminal draws it (see
+    // draw_cell in tab5_term.c), and the PPA's (counter-clockwise) angle.
+    int px, py;
+    ppa_srm_rotation_angle_t angle;
+    switch (rotation) {
+        case 0:
+            px = x;
+            py = y;
+            angle = PPA_SRM_ROTATION_ANGLE_0;
+            break;
+        case 1:
+            px = PANEL_W - y - h;
+            py = x;
+            angle = PPA_SRM_ROTATION_ANGLE_270;
+            break;
+        case 2:
+            px = PANEL_W - x - w;
+            py = PANEL_H - y - h;
+            angle = PPA_SRM_ROTATION_ANGLE_180;
+            break;
+        default:
+            px = y;
+            py = PANEL_H - x - w;
+            angle = PPA_SRM_ROTATION_ANGLE_90;
+            break;
+    }
+    ppa_srm_oper_config_t op = {
+        .in = {
+            .buffer = buf,
+            .pic_w = lw,
+            .pic_h = lh,
+            .block_w = w,
+            .block_h = h,
+            .block_offset_x = x,
+            .block_offset_y = y,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer = tab5_term_framebuffer(),
+            .buffer_size = FB_BYTES,
+            .pic_w = PANEL_W,
+            .pic_h = PANEL_H,
+            .block_offset_x = px,
+            .block_offset_y = py,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .rotation_angle = angle,
+        .scale_x = 1.0f,
+        .scale_y = 1.0f,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    // The PPA writes the buffer back from the cache itself.
+    MP_THREAD_GIL_EXIT();
+    esp_err_t err = ppa_do_scale_rotate_mirror(ppa, &op);
+    MP_THREAD_GIL_ENTER();
+    check(err, "PPA");
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_show_obj, 0, 4, display_show);
+
+// display.close(): the terminal comes back. The buffer is kept.
+static mp_obj_t display_close(void) {
+    tab5_display_release();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(display_close_obj, display_close);
+
+// display.size([rotation]) -> (width, height) of the buffer open() gives.
+static mp_obj_t display_size(size_t n_args, const mp_obj_t *args) {
+    int r = n_args > 0 && args[0] != mp_const_none ? mp_obj_get_int(args[0])
+        : is_open ? rotation : tab5_term_get_rotation();
+    int w, h;
+    logical_size(r & 3, &w, &h);
+    mp_obj_t t[2] = { MP_OBJ_NEW_SMALL_INT(w), MP_OBJ_NEW_SMALL_INT(h) };
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_size_obj, 0, 1, display_size);
+
+// display.is_open() -> whether the display has the screen.
+static mp_obj_t display_is_open(void) {
+    return mp_obj_new_bool(is_open);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(display_is_open_obj, display_is_open);
+
+// display.rgb(r, g, b) -> the RGB565 colour (0..255 each) for FrameBuffer.
+static mp_obj_t display_rgb(mp_obj_t r_in, mp_obj_t g_in, mp_obj_t b_in) {
+    int r = mp_obj_get_int(r_in) & 0xff, g = mp_obj_get_int(g_in) & 0xff, b = mp_obj_get_int(b_in) & 0xff;
+    return MP_OBJ_NEW_SMALL_INT(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(display_rgb_obj, display_rgb);
+
+// display._peek(x, y) -> the RGB565 pixel at (x, y) of the panel itself
+// (720x1280, portrait), as it is shown. For testing.
+static mp_obj_t display_peek(mp_obj_t x_in, mp_obj_t y_in) {
+    uint16_t *fb = tab5_term_framebuffer();
+    int x = mp_obj_get_int(x_in), y = mp_obj_get_int(y_in);
+    if (fb == NULL || x < 0 || x >= PANEL_W || y < 0 || y >= PANEL_H) {
+        mp_raise_ValueError(NULL);
+    }
+    uint16_t *p = fb + y * PANEL_W + x;
+    uintptr_t line = (uintptr_t)p & ~(uintptr_t)(FB_ALIGN - 1);
+    esp_cache_msync((void *)line, FB_ALIGN, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    return MP_OBJ_NEW_SMALL_INT(*p);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(display_peek_obj, display_peek);
+
+static const mp_rom_map_elem_t display_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_display) },
+    { MP_ROM_QSTR(MP_QSTR_open), MP_ROM_PTR(&display_open_obj) },
+    { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&display_show_obj) },
+    { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&display_close_obj) },
+    { MP_ROM_QSTR(MP_QSTR_size), MP_ROM_PTR(&display_size_obj) },
+    { MP_ROM_QSTR(MP_QSTR_is_open), MP_ROM_PTR(&display_is_open_obj) },
+    { MP_ROM_QSTR(MP_QSTR_rgb), MP_ROM_PTR(&display_rgb_obj) },
+    { MP_ROM_QSTR(MP_QSTR__peek), MP_ROM_PTR(&display_peek_obj) },
+    { MP_ROM_QSTR(MP_QSTR_WHITE), MP_ROM_INT(0xffff) },
+    { MP_ROM_QSTR(MP_QSTR_BLACK), MP_ROM_INT(0x0000) },
+    { MP_ROM_QSTR(MP_QSTR_RED), MP_ROM_INT(0xf800) },
+    { MP_ROM_QSTR(MP_QSTR_GREEN), MP_ROM_INT(0x07e0) },
+    { MP_ROM_QSTR(MP_QSTR_BLUE), MP_ROM_INT(0x001f) },
+    { MP_ROM_QSTR(MP_QSTR_YELLOW), MP_ROM_INT(0xffe0) },
+    { MP_ROM_QSTR(MP_QSTR_CYAN), MP_ROM_INT(0x07ff) },
+    { MP_ROM_QSTR(MP_QSTR_MAGENTA), MP_ROM_INT(0xf81f) },
+};
+static MP_DEFINE_CONST_DICT(display_module_globals, display_module_globals_table);
+
+const mp_obj_module_t tab5_display_module = {
+    .base = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&display_module_globals,
+};
+
+#endif // MICROPY_HW_TAB5_TERM
