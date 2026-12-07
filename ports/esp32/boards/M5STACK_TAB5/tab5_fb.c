@@ -165,37 +165,11 @@ static mp_obj_t display_open(size_t n_args, const mp_obj_t *pos_args, mp_map_t *
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(display_open_obj, 0, display_open);
 
-// display.show(x=0, y=0, w=None, h=None): copy the buffer (or that part of
-// it) to the screen. Takes the screen back if Ctrl+L gave it away.
-static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
-    if (buf == NULL || ppa == NULL) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("display not open"));
-    }
-    // In the buffer's pixels.
-    int lw = canvas_w, lh = canvas_h;
-    int x = n_args > 0 ? mp_obj_get_int(args[0]) : 0;
-    int y = n_args > 1 ? mp_obj_get_int(args[1]) : 0;
-    int w = n_args > 2 && args[2] != mp_const_none ? mp_obj_get_int(args[2]) : lw - x;
-    int h = n_args > 3 && args[3] != mp_const_none ? mp_obj_get_int(args[3]) : lh - y;
-    // Clip to the screen.
-    if (x < 0) {
-        w += x;
-        x = 0;
-    }
-    if (y < 0) {
-        h += y;
-        y = 0;
-    }
-    if (x + w > lw) {
-        w = lw - x;
-    }
-    if (y + h > lh) {
-        h = lh - y;
-    }
-    take_screen();
-    if (w <= 0 || h <= 0) {
-        return mp_const_none;
-    }
+// Copy a w x h block at (bx, by) of the picture src (pic_w x pic_h, RGB565)
+// to the screen rectangle (x, y, w, h) of the canvas, turned and enlarged as
+// the display is open; the rectangle is already clipped and not empty.
+static void to_panel(const void *src, int pic_w, int pic_h, int bx, int by,
+    int x, int y, int w, int h) {
     // Where the block lands on the panel, as the terminal draws it (see
     // draw_cell in tab5_term.c), and the PPA's (counter-clockwise) angle;
     // in screen pixels.
@@ -226,13 +200,13 @@ static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
     }
     ppa_srm_oper_config_t op = {
         .in = {
-            .buffer = buf,
-            .pic_w = lw,
-            .pic_h = lh,
+            .buffer = src,
+            .pic_w = pic_w,
+            .pic_h = pic_h,
             .block_w = w,
             .block_h = h,
-            .block_offset_x = x,
-            .block_offset_y = y,
+            .block_offset_x = bx,
+            .block_offset_y = by,
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
         .out = {
@@ -249,14 +223,105 @@ static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
         .scale_y = (float)scale,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
-    // The PPA writes the buffer back from the cache itself.
+    // The PPA writes the source back from the cache itself.
     MP_THREAD_GIL_EXIT();
     esp_err_t err = ppa_do_scale_rotate_mirror(ppa, &op);
     MP_THREAD_GIL_ENTER();
     check(err, "PPA");
+}
+
+// Clip (x, y, w, h) to the canvas; false if nothing is left.
+static bool clip(int *x, int *y, int *w, int *h) {
+    if (*x < 0) {
+        *w += *x;
+        *x = 0;
+    }
+    if (*y < 0) {
+        *h += *y;
+        *y = 0;
+    }
+    if (*x + *w > canvas_w) {
+        *w = canvas_w - *x;
+    }
+    if (*y + *h > canvas_h) {
+        *h = canvas_h - *y;
+    }
+    return *w > 0 && *h > 0;
+}
+
+// display.show(x=0, y=0, w=None, h=None): copy the buffer (or that part of
+// it) to the screen. Takes the screen back if Ctrl+L gave it away.
+static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
+    if (buf == NULL || ppa == NULL) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("display not open"));
+    }
+    // In the buffer's pixels.
+    int x = n_args > 0 ? mp_obj_get_int(args[0]) : 0;
+    int y = n_args > 1 ? mp_obj_get_int(args[1]) : 0;
+    int w = n_args > 2 && args[2] != mp_const_none ? mp_obj_get_int(args[2]) : canvas_w - x;
+    int h = n_args > 3 && args[3] != mp_const_none ? mp_obj_get_int(args[3]) : canvas_h - y;
+    take_screen();
+    if (clip(&x, &y, &w, &h)) {
+        to_panel(buf, canvas_w, canvas_h, x, y, x, y, w, h);
+    }
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_show_obj, 0, 4, display_show);
+
+// For tab5.ui (LVGL's "partial" mode): a buffer in internal RAM, which the
+// CPU draws in faster than in PSRAM and the PPA can read. One, kept, made
+// bigger when asked; nbytes is rounded up to a cache line. _strip(0) frees
+// it (at a soft reset, when nothing can be using it any more).
+static uint8_t *strip;
+static size_t strip_size;
+
+static mp_obj_t display_strip(mp_obj_t nbytes_in) {
+    mp_int_t want = mp_obj_get_int(nbytes_in);
+    if (want <= 0) {
+        heap_caps_free(strip);
+        strip = NULL;
+        strip_size = 0;
+        return mp_const_none;
+    }
+    size_t n = (want + FB_ALIGN - 1) & ~(size_t)(FB_ALIGN - 1);
+    if (n > strip_size) {
+        heap_caps_free(strip);
+        strip_size = 0;
+        strip = heap_caps_aligned_calloc(FB_ALIGN, 1, n,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        if (strip == NULL) {
+            mp_raise_type(&mp_type_MemoryError);
+        }
+        strip_size = n;
+    }
+    return mp_obj_new_bytearray_by_ref(want, strip);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(display_strip_obj, display_strip);
+
+// display._blit(src, x, y, w, h): src (w x h pixels, RGB565, from its start)
+// to the canvas rectangle (x, y, w, h) on the screen, turned and enlarged as
+// open() said. Takes the screen as show() does.
+static mp_obj_t display_blit(size_t n_args, const mp_obj_t *args) {
+    if (ppa == NULL || !canvas_w) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("display not open"));
+    }
+    mp_buffer_info_t src;
+    mp_get_buffer_raise(args[0], &src, MP_BUFFER_READ);
+    int x = mp_obj_get_int(args[1]), y = mp_obj_get_int(args[2]);
+    int w = mp_obj_get_int(args[3]), h = mp_obj_get_int(args[4]);
+    if (w <= 0 || h <= 0 || (size_t)w * h * 2 > src.len) {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer too small"));
+    }
+    take_screen();
+    // The source is clipped as the rectangle is.
+    int x1 = x, y1 = y;
+    int pw = w, ph = h;
+    if (clip(&x, &y, &w, &h)) {
+        to_panel(src.buf, pw, ph, x - x1, y - y1, x, y, w, h);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_blit_obj, 5, 5, display_blit);
 
 // display.close(): the terminal comes back. The buffer is kept.
 static mp_obj_t display_close(void) {
@@ -314,6 +379,8 @@ static const mp_rom_map_elem_t display_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_is_open), MP_ROM_PTR(&display_is_open_obj) },
     { MP_ROM_QSTR(MP_QSTR_rgb), MP_ROM_PTR(&display_rgb_obj) },
     { MP_ROM_QSTR(MP_QSTR__peek), MP_ROM_PTR(&display_peek_obj) },
+    { MP_ROM_QSTR(MP_QSTR__strip), MP_ROM_PTR(&display_strip_obj) },
+    { MP_ROM_QSTR(MP_QSTR__blit), MP_ROM_PTR(&display_blit_obj) },
     { MP_ROM_QSTR(MP_QSTR_WHITE), MP_ROM_INT(0xffff) },
     { MP_ROM_QSTR(MP_QSTR_BLACK), MP_ROM_INT(0x0000) },
     { MP_ROM_QSTR(MP_QSTR_RED), MP_ROM_INT(0xf800) },

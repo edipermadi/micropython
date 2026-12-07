@@ -7,9 +7,11 @@
 #   lv.label(lv.screen_active()).set_text("Hello")
 #   ui.run()                        # until Ctrl+C, or ui.stop()
 #
-# LVGL draws straight into tab5.display's buffer (RGB565, "direct" mode, so
-# it keeps the whole picture and redraws only what changes); each rectangle
-# it has redrawn goes to the screen with display.show(), through the PPA.
+# LVGL redraws only what changes, a band of rows at a time ("partial"
+# mode), into a buffer in internal RAM (display._strip), where the CPU draws
+# about twice as fast as in PSRAM; each band goes to the screen through the
+# PPA, turned and enlarged on the way (display._blit). If that RAM can't be
+# had, LVGL draws into tab5.display's PSRAM buffer ("direct" mode), slower.
 
 import lvgl as lv
 import select
@@ -20,6 +22,8 @@ import _tab5
 from _tab5 import display
 
 _disp = None
+_strip = None   # the band LVGL draws in, or None in direct mode
+_had_screen = False
 _stop = False
 _last = 0
 _scale = 1
@@ -31,7 +35,12 @@ _PH = 1280
 
 
 def _flush(disp, area, px_map):
-    display.show(area.x1, area.y1, area.x2 - area.x1 + 1, area.y2 - area.y1 + 1)
+    w = area.x2 - area.x1 + 1
+    h = area.y2 - area.y1 + 1
+    if _strip is None:
+        display.show(area.x1, area.y1, w, h)
+    else:
+        display._blit(_strip, area.x1, area.y1, w, h)
     disp.flush_ready()
 
 
@@ -155,7 +164,7 @@ def _read_keys(indev, data):
 # --- Set-up and the loop ---------------------------------------------------
 
 
-def init(rotation=None, scale=1, touch=True, keyboard=True):
+def init(rotation=None, scale=1, touch=True, keyboard=True, buffer_kb=100):
     """Start LVGL on the screen and return its lv.display.
 
     rotation: 0..3, or None for the terminal's (tab5.rotation()).
@@ -163,10 +172,12 @@ def init(rotation=None, scale=1, touch=True, keyboard=True):
     (faster full-screen redraws, softer edges). touch and keyboard make an
     input device each; widgets made after init() are in the default group,
     so the keyboard reaches them (Tab and Shift+Tab move between them).
+    buffer_kb: internal RAM to draw in (less if it isn't free; 0 draws in
+    PSRAM instead, about twice as slow, keeping that RAM for other uses).
 
     Calling it again starts LVGL afresh: everything made before is gone.
     """
-    global _disp, _stop, _scale, _rotation, _poll, _last
+    global _disp, _strip, _had_screen, _stop, _scale, _rotation, _poll, _last
     if lv.is_initialized():
         lv.deinit()
     lv.init()
@@ -176,11 +187,24 @@ def init(rotation=None, scale=1, touch=True, keyboard=True):
     _scale = scale
     fb = display.open(rotation=_rotation, scale=scale)
     w, h = display.size()
-    buf = memoryview(fb)
     _disp = lv.display_create(w, h)
     _disp.set_color_format(lv.COLOR_FORMAT.RGB565)
-    _disp.set_buffers(buf, None, len(buf), lv.DISPLAY_RENDER_MODE.DIRECT)
+    # A band of whole rows, at least 16; halved while the RAM isn't there.
+    _strip = None
+    rows = min(h, buffer_kb * 1024 // (w * 2))
+    while rows >= 16:
+        try:
+            _strip = display._strip(w * rows * 2)
+            break
+        except MemoryError:
+            rows //= 2
+    if _strip is not None:
+        _disp.set_buffers(_strip, None, len(_strip), lv.DISPLAY_RENDER_MODE.PARTIAL)
+    else:
+        buf = memoryview(fb)
+        _disp.set_buffers(buf, None, len(buf), lv.DISPLAY_RENDER_MODE.DIRECT)
     _disp.set_flush_cb(_flush)
+    _had_screen = True
     if touch:
         indev = lv.indev_create()
         indev.set_type(lv.INDEV_TYPE.POINTER)
@@ -224,7 +248,14 @@ def run(until=None):
 
 def step():
     """One pass of run(), for programs with a loop of their own."""
-    global _last
+    global _last, _had_screen
+    # The terminal had the screen (Ctrl+L): all of it is drawn again, as in
+    # partial mode the picture is only on the screen.
+    has = display.is_open()
+    if has != _had_screen:
+        _had_screen = has
+        if not has and _strip is not None:
+            lv.screen_active().invalidate()
     now = time.ticks_ms()
     lv.tick_inc(time.ticks_diff(now, _last))
     _last = now

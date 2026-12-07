@@ -94,7 +94,7 @@ def main():
     lv.timer_create(update_battery, 2000, None)
 
     # Middle: accelerometer chart, 10 samples a second (each redraws the chart,
-    # tens of milliseconds of drawing in software).
+    # about 20 ms of drawing in software).
     mid = card(row, lv.SYMBOL.LOOP + "  Accelerometer", grow=2)
     chart = lv.chart(mid)
     chart.set_width(lv.pct(100))

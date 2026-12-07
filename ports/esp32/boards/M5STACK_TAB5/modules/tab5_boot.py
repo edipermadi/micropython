@@ -6,8 +6,10 @@ import machine
 import vfs
 import _tab5
 
-# A soft reset gives the screen back to the terminal if a script had it.
+# A soft reset gives the screen back to the terminal if a script had it, and
+# frees the internal RAM tab5.ui (LVGL) drew in.
 _tab5.display.close()
+_tab5.display._strip(0)
 
 try:
     vfs.mount(machine.SDCard(), "/")

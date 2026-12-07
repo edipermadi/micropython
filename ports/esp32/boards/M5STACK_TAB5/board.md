@@ -374,14 +374,17 @@ btn.add_event_cb(lambda e: print("pressed"), lv.EVENT.CLICKED, None)
 ui.run()                         # until Ctrl+C, or ui.stop() from a callback
 ```
 
-`ui.init(rotation=None, scale=1, touch=True, keyboard=True)` starts LVGL
-afresh (anything made before is gone) on the screen turned as the terminal
-is, or as `rotation` says. LVGL draws into `tab5.display`'s buffer and keeps
-the whole picture, so only what changes is redrawn and copied to the screen:
-a label or a slider takes a millisecond or two, but a full-screen redraw
-(a new screen, the first frame) about 80 to 170 ms, as LVGL draws in
-software. `scale=2` makes that four times less, at 640x360 with softer
-edges. Touch is the pointer; the keyboard is a keypad for the default group,
+`ui.init(rotation=None, scale=1, touch=True, keyboard=True, buffer_kb=100)`
+starts LVGL afresh (anything made before is gone) on the screen turned as
+the terminal is, or as `rotation` says. LVGL redraws only what changes, 40
+rows at a time, into 100 KB of internal RAM (where the CPU draws about twice
+as fast as in PSRAM), and the PPA turns each band onto the screen: a label
+or a slider takes a millisecond or two, a full-screen redraw 20 to 90 ms
+(the demo's screen, 50 ms; it was 150 ms drawing the whole picture in
+PSRAM). The RAM is taken on the first `init()` (less if 100 KB isn't free)
+and given back at a soft reset; `buffer_kb=0` draws in `tab5.display`'s
+PSRAM buffer instead, about twice as slow. `scale=2` draws a quarter of the
+pixels, at 640x360 with softer edges. Touch is the pointer; the keyboard is a keypad for the default group,
 which widgets made after `init()` join: Tab and Shift+Tab move between them,
 arrows, Enter and Esc work them, letters type into text areas.
 `ui.run(until=None)` runs timers, input, animations and drawing until
