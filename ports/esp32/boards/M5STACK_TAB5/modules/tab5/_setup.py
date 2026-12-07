@@ -126,6 +126,7 @@ ITEMS = (
     ("Screen off", lambda: "after " + _blank_text(_tab5.blank_after()) if _tab5.blank_after() else "never", _blank, None),
     ("Time zone", lambda: _tab5.timezone(), None, lambda scr: _timezone(scr)),
     ("Wi-Fi", _wifi_text, None, lambda scr: _wifi(scr)),
+    ("Clock", lambda: config._clock_text() + "  " + config._ntp_text(), None, lambda scr: _sync(scr)),
 )
 LABEL_W = 12
 
@@ -338,6 +339,17 @@ def _join(scr, ssid, ask):
     if ok:
         return "Connected to %s" % ssid
     return "%s saved, still connecting" % ssid
+
+
+def _sync(scr):
+    if config.wifi() is None:
+        return "Clock: set up Wi-Fi first, for NTP"
+    _frame(scr, "Clock", "")
+    _put(scr, 2, 1, "Setting the clock from NTP...")
+    scr.refresh()
+    if config.sync_time(wait=15):
+        return "Clock set from NTP"
+    return "Clock: " + config.ntp_state[1]
 
 
 # The main screen.

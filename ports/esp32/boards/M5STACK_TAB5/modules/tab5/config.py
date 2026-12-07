@@ -11,6 +11,9 @@
 #
 # The Wi-Fi network and password are written to NVS straight away; the other
 # settings a second after the last change (see tab5_settings.c).
+#
+# At start-up (tab5_boot.py) the Tab5 joins the network saved and, once
+# connected, sets its clocks from NTP in a background thread (sync_time).
 
 import sys
 import time
@@ -36,6 +39,8 @@ Commands (with no value, a setting shows what it is):
   wifi connect               connect to the network saved
   wifi off                   disconnect (stays saved)
   wifi forget                disconnect and forget the network
+  time                       the local time, and the last NTP sync
+  time sync                  set the clocks from NTP now (needs Wi-Fi)
   help                       this
   quit                       leave (or Ctrl-D)"""
 
@@ -240,6 +245,71 @@ def scan():
     return nets
 
 
+# The time from NTP.
+
+# The last sync: None (not tried yet), or (ok, text, ticks_ms when).
+ntp_state = None
+
+
+def sync_time(wait=60, tries=3):
+    """Wait up to wait seconds for Wi-Fi, then set the system clock (the
+    ESP32's RTC) and the RTC chip from NTP, in UTC. Returns True if set.
+    The outcome is kept in ntp_state."""
+    global ntp_state
+    w = _wlan()
+    t0 = time.ticks_ms()
+    while not (w.active() and w.isconnected()):
+        if time.ticks_diff(time.ticks_ms(), t0) >= wait * 1000:
+            ntp_state = (False, "no Wi-Fi connection", time.ticks_ms())
+            return False
+        time.sleep_ms(250)
+    from tab5 import rtc
+
+    err = None
+    for i in range(tries):
+        try:
+            rtc.ntp()
+            ntp_state = (True, "synced", time.ticks_ms())
+            return True
+        except Exception as e:
+            err = e
+            time.sleep(2)
+    ntp_state = (False, "NTP failed: %s" % err, time.ticks_ms())
+    return False
+
+
+def _sync_thread(wait):
+    try:
+        sync_time(wait)
+    except Exception:
+        pass
+
+
+def sync_time_background(wait=60):
+    """sync_time() in a thread, so start-up doesn't wait for it."""
+    import _thread
+
+    _thread.stack_size(16 * 1024)  # DNS and the socket need more than the default
+    try:
+        _thread.start_new_thread(_sync_thread, (wait,))
+    finally:
+        _thread.stack_size(0)
+
+
+def _ntp_text():
+    if ntp_state is None:
+        return "not synced"
+    ok, text, at = ntp_state
+    ago = time.ticks_diff(time.ticks_ms(), at) // 60000
+    when = "just now" if ago < 1 else "%d min ago" % ago if ago < 120 else "%d h ago" % (ago // 60)
+    return "%s %s" % (text, when) if ok else text
+
+
+def _clock_text():
+    t = _tab5.localtime()
+    return "%04d-%02d-%02d %02d:%02d  %s" % (t[0], t[1], t[2], t[3], t[4], t[8])
+
+
 # All settings.
 
 
@@ -259,6 +329,7 @@ def settings():
         "blank": _tab5.blank_after(),
         "timezone": _tab5.timezone(),
         "wifi": wifi(),
+        "ntp": ntp_state,
     }
 
 
@@ -273,6 +344,7 @@ def show():
     print("blank       %s" % ("%d s" % blank if blank else "never"))
     print("timezone    %s" % _tab5.timezone())
     print("wifi        %s" % _wifi_state())
+    print("time        %s (%s)" % (_clock_text(), _ntp_text()))
 
 
 def _cmd_wifi(args):
@@ -345,6 +417,13 @@ def run(line):
         show()
     elif cmd == "wifi":
         _cmd_wifi(args)
+    elif cmd == "time":
+        if args and args[0].lower() == "sync":
+            print("Syncing...")
+            sync_time(wait=15)
+        elif args:
+            raise ValueError("time [sync]")
+        print("%s (%s)" % (_clock_text(), _ntp_text()))
     elif cmd == "timezone" and args and args[0].lower() == "list":
         print(" ".join(_tab5.timezones(args[1] if len(args) > 1 else "")))
     elif len(args) > 1:

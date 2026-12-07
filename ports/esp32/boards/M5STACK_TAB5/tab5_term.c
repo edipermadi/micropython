@@ -1465,7 +1465,25 @@ void tab5_term_show_status(const char *text, uint32_t ms) {
         for (; more > 0 && (*s & 0xc0) == 0x80; more--) {
             cp = (cp << 6) | (*s++ & 0x3f);
         }
-        bar[n++] = blank | glyph_for_cp(cp < 0x20 ? ' ' : cp);
+        if (cp == 0xfe0f) {
+            continue; // emoji presentation: emoji are shown as such anyway
+        }
+        // An emoji (one code point, by default an emoji or with U+FE0F after
+        // it, or with no glyph in the font) takes two cells, as on the screen.
+        bool prefix;
+        int e = cp >= 0x80 ? tab5_emoji_find(&cp, 1, &prefix) : -1;
+        unsigned glyph = glyph_for_cp(cp < 0x20 ? ' ' : cp);
+        bool vs16 = s[0] == 0xef && s[1] == 0xb8 && s[2] == 0x8f; // U+FE0F
+        if (e >= 0 && (tab5_emoji_default(e) || vs16 || glyph == GLYPH_UNKNOWN)) {
+            if (n + 2 > STATUS_MAX) {
+                break;
+            }
+            cell_t em = (blank & ~CELL_EMOJI_MASK) | CELL_EMOJI | e;
+            bar[n++] = em;
+            bar[n++] = em | CELL_EMOJI_RIGHT;
+            continue;
+        }
+        bar[n++] = blank | glyph;
     }
     while (n < STATUS_MAX) {
         bar[n++] = blank;

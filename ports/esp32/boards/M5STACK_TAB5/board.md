@@ -67,6 +67,7 @@ screen and over USB:
  Screen off after 5 min
  Time zone  Asia/Singapore
  Wi-Fi      MyNet  192.168.1.23
+ Clock      2026-12-07 14:11  +04  synced just now
  ↑↓ choose  ←→ change  Enter open  Esc close
 ```
 
@@ -106,6 +107,7 @@ config.join("MyNet", "secret")  # connect, and save it unless that failed
 config.wifi("MyNet", "secret")  # save, then connect (True once connected)
 config.wifi()                   # ('MyNet', True): the network, password set?
 config.connect()                # the network saved; waits up to 15 s
+config.sync_time()              # clocks from NTP (waits up to 60 s for Wi-Fi)
 config.wifi_forget()
 config.settings()               # all of them, as a dict
 config.show()
@@ -115,14 +117,22 @@ The network and password are kept in NVS (in flash, not encrypted). At
 start-up, before `boot.py`, the Tab5 starts joining it without waiting, so
 `network.WLAN(network.STA_IF).isconnected()` becomes True a few seconds later.
 
+Once it is connected, a background thread sets the system clock (the ESP32's
+RTC) and the RTC chip from NTP (`rtc.ntp()`), about 10 seconds after
+power-up. It waits up to a minute for the connection and tries three times;
+`config.ntp_state` tells how it went, eg `(True, 'synced', ticks_ms)`. The
+Clock line of the settings screen shows the time and the last sync (Enter
+syncs again), as do `time` and `time sync` at the `config>` prompt, and
+`config.sync_time()` from a program.
+
 The screen switches off after 5 minutes with no output and no key presses.
 Any output or a key on the keyboard switches it back on; that key is not
 typed. It stays on while `tab5.term(False)` is set or the camera preview runs.
 
 Ctrl+Alt+S on the keyboard shows a status bar over the top line for five
 seconds: the date and time (in `tab5.timezone()`), battery level and voltage
-(and whether it is charging), the microSD card (its size and where it is
-mounted), and Wi-Fi (network, signal strength and IP address). The board has
+(🔋, or 🪫 below 20%, with ⚡ while charging), the microSD card (💾, its size and where it is
+mounted), and Wi-Fi (🛜, network, signal strength and IP address). The board has
 no card-detect switch, so a card that isn't mounted is found by trying it,
 which takes a fraction of a second.
 

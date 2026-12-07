@@ -56,6 +56,7 @@
 #define INA226_BUS      (0x02) // 1.25 mV per bit
 #define SHUNT_MOHM      (5)
 #define CHARGE_MA       (10)   // more than this into the battery is charging
+#define LOW_PERCENT     (20)   // below this the status bar shows a low battery
 
 extern const mp_obj_type_t machine_sdcard_type;
 
@@ -108,13 +109,16 @@ static void append_battery(vstr_t *out) {
     if (nlr_push(&nlr) == 0) {
         int mv, ma, percent;
         battery_read(&mv, &ma, &percent);
-        vstr_printf(out, "Battery %d%% %d.%02dV", percent, mv / 1000, mv % 1000 / 10);
+        // U+1F50B battery, U+1FAAB low battery; U+26A1 (high voltage) while
+        // charging.
+        vstr_printf(out, "%s %d%% %d.%02dV", percent < LOW_PERCENT ? "\U0001faab" : "\U0001f50b",
+            percent, mv / 1000, mv % 1000 / 10);
         if (ma > CHARGE_MA) {
-            vstr_add_str(out, " charging");
+            vstr_add_str(out, " \u26a1");
         }
         nlr_pop();
     } else {
-        vstr_add_str(out, "Battery ?");
+        vstr_add_str(out, "\U0001f50b ?");
     }
 }
 
@@ -139,7 +143,7 @@ static void append_sd(vstr_t *out) {
         fs_user_mount_t *fat = MP_OBJ_TO_PTR(vfs->obj);
         mp_obj_t dev = fat->blockdev.readblocks[1];
         if (mp_obj_is_type(dev, &machine_sdcard_type)) {
-            vstr_add_str(out, "SD");
+            vstr_add_str(out, "\U0001f4be");
             nlr_buf_t nlr;
             if (nlr_push(&nlr) == 0) {
                 append_card_size(out, dev);
@@ -156,23 +160,25 @@ static void append_sd(vstr_t *out) {
     if (nlr_push(&nlr) == 0) {
         card = mp_call_function_0(import_attr(MP_QSTR_machine, MP_QSTR_SDCard));
         size_t len = out->len;
-        vstr_add_str(out, "SD");
+        vstr_add_str(out, "\U0001f4be");
         if (nlr_push(&nlr) == 0) {
             append_card_size(out, card);
             vstr_add_str(out, " not mounted");
             nlr_pop();
         } else {
             out->len = len;
-            vstr_add_str(out, "no SD card");
+            vstr_add_str(out, "\U0001f4be no card");
         }
         mp_call_method_n_kw(0, 0, (mp_obj_t[]) { mp_load_attr(card, MP_QSTR_deinit), MP_OBJ_NULL });
         nlr_pop();
     } else if (card == MP_OBJ_NULL) {
         // The SD host is in use by an SDCard that Python made.
-        vstr_add_str(out, "SD in use");
+        vstr_add_str(out, "\U0001f4be in use");
     }
 }
 
+// U+1F4BE (floppy disk) is the card, U+1F6DC (wireless) Wi-Fi.
+//
 // Read straight from the network interfaces that network.WLAN creates, so
 // that looking does not start Wi-Fi.
 static void append_wifi(vstr_t *out) {
@@ -181,18 +187,18 @@ static void append_wifi(vstr_t *out) {
     if (sta != NULL && esp_netif_is_netif_up(sta)) {
         wifi_ap_record_t rec;
         if (esp_wifi_sta_get_ap_info(&rec) == ESP_OK) {
-            vstr_printf(out, "Wi-Fi %.20s %ddBm", (const char *)rec.ssid, rec.rssi);
+            vstr_printf(out, "\U0001f6dc %.20s %ddBm", (const char *)rec.ssid, rec.rssi);
         } else {
-            vstr_add_str(out, "Wi-Fi connected");
+            vstr_add_str(out, "\U0001f6dc connected");
         }
         esp_netif_ip_info_t ip;
         if (esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.ip.addr != 0) {
             vstr_printf(out, " " IPSTR, IP2STR(&ip.ip));
         }
     } else if (sta != NULL) {
-        vstr_add_str(out, "Wi-Fi not connected");
+        vstr_add_str(out, "\U0001f6dc not connected");
     } else {
-        vstr_add_str(out, "Wi-Fi off");
+        vstr_add_str(out, "\U0001f6dc off");
     }
     if (ap != NULL && esp_netif_is_netif_up(ap)) {
         vstr_add_str(out, ", AP on");

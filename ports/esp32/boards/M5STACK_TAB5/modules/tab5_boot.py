@@ -26,8 +26,10 @@ if time.localtime()[0] < 2020:
     except Exception as e:
         print("RTC:", e)
 
-# Join the Wi-Fi network saved with tab5.setup() (or tab5.config.wifi()).
-# This doesn't wait: the connection is made in the background.
+# Join the Wi-Fi network saved with tab5.setup() (or tab5.config.wifi()),
+# then set the system clock and the RTC chip from NTP. Neither waits: the
+# connection is made, and the time fetched, in the background
+# (tab5.config.ntp_state says how it went).
 try:
     import _tab5
 
@@ -35,6 +37,7 @@ try:
         from tab5 import config
 
         config.connect(wait=0)
+        config.sync_time_background()
         del config
     del _tab5
 except Exception as e:
