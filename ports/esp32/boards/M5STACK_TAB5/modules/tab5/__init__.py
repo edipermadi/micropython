@@ -6,13 +6,14 @@
 #   tab5.audio   speaker, headphones and microphones (ES8388, ES7210)
 #   tab5.config  settings kept over restarts, and the config> prompt
 #   tab5.display the screen as a framebuf.FrameBuffer, for drawing
+#   tab5.ui      LVGL on the screen, touch and keyboard (if built with LVGL)
 #
 # Submodules load on first use, so "import tab5" stays cheap.
 
 from _tab5 import *
 
 
-_SUBMODULES = ("audio", "config", "imu", "rtc")
+_SUBMODULES = ("audio", "config", "imu", "rtc", "ui")
 
 
 def __getattr__(name):

@@ -30,3 +30,16 @@ set(MICROPY_SOURCE_BOARD
 list(APPEND MICROPY_DEF_BOARD TAB5_EMOJI_BIN="${MICROPY_BOARD_DIR}/tab5_emoji.bin")
 
 set(MICROPY_FROZEN_MANIFEST ${MICROPY_BOARD_DIR}/manifest.py)
+
+# LVGL (the lvgl module), from the lib/lv_binding_micropython submodule with
+# this board's lv_conf.h. Left out if the submodule isn't checked out (with
+# its own lvgl and pycparser submodules), or with TAB5_LVGL=0:
+#   git submodule update --init --recursive lib/lv_binding_micropython
+get_filename_component(TAB5_LVGL_DIR ${MICROPY_BOARD_DIR}/../../../../lib/lv_binding_micropython ABSOLUTE)
+if(NOT "$ENV{TAB5_LVGL}" STREQUAL "0" AND EXISTS ${TAB5_LVGL_DIR}/lvgl/lvgl.h)
+    set(LV_CONF_PATH ${MICROPY_BOARD_DIR}/lv_conf.h)
+    list(APPEND USER_C_MODULES ${TAB5_LVGL_DIR}/micropython.cmake)
+    list(APPEND MICROPY_DEF_BOARD MICROPY_TAB5_LVGL=1)
+else()
+    message(STATUS "Tab5: building without LVGL")
+endif()

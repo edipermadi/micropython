@@ -359,6 +359,55 @@ Left/Right for the tone's frequency, Up/Down its level, G/g microphone gain,
 (512 points, fixed point) is written with `@micropython.viper` and takes
 about 2.5 ms.
 
+LVGL (`lvgl`, with `tab5.ui` to set it up): LVGL 9.3 widgets on the screen,
+driven by the touch screen and the keyboard.
+
+```python
+import lvgl as lv
+from tab5 import ui
+
+ui.init()                        # the screen, touch and keyboard
+btn = lv.button(lv.screen_active())
+btn.center()
+lv.label(btn).set_text("Press me")
+btn.add_event_cb(lambda e: print("pressed"), lv.EVENT.CLICKED, None)
+ui.run()                         # until Ctrl+C, or ui.stop() from a callback
+```
+
+`ui.init(rotation=None, scale=1, touch=True, keyboard=True)` starts LVGL
+afresh (anything made before is gone) on the screen turned as the terminal
+is, or as `rotation` says. LVGL draws into `tab5.display`'s buffer and keeps
+the whole picture, so only what changes is redrawn and copied to the screen:
+a label or a slider takes a millisecond or two, but a full-screen redraw
+(a new screen, the first frame) about 80 to 170 ms, as LVGL draws in
+software. `scale=2` makes that four times less, at 640x360 with softer
+edges. Touch is the pointer; the keyboard is a keypad for the default group,
+which widgets made after `init()` join: Tab and Shift+Tab move between them,
+arrows, Enter and Esc work them, letters type into text areas.
+`ui.run(until=None)` runs timers, input, animations and drawing until
+`ui.stop()`, `until()` returning true or Ctrl+C; `ui.step()` does one pass
+for a program with a loop of its own. Use `lv.timer_create(cb, ms, None)`
+for periodic work. When `run()` returns the picture stays up;
+`display.close()` (or Ctrl+L) brings back the terminal, which a Ctrl+C or
+any other exception also does. A soft reset forgets LVGL entirely.
+
+The configuration is `lv_conf.h` in this directory: 16-bit colour, memory
+from the MicroPython heap (it is collected like any other), 200 dpi for the
+default theme's sizes, Montserrat 14, 16, 20, 24 (the default), 28, 32, 40
+and 48. The fonts are `lv.font_montserrat_24` and so on. LVGL comes from the
+`lib/lv_binding_micropython` submodule (with its own `lvgl` and `pycparser`
+submodules); the build leaves it out, with a message, if they aren't checked
+out, or when `TAB5_LVGL=0` is in the environment:
+
+```
+git submodule update --init --recursive lib/lv_binding_micropython
+```
+
+It adds about 1.1 MB to the firmware (fonts included). `examples/lvgl_demo.py` (copy it to
+the card, then `import lvgl_demo`; `lvgl_demo.main()` runs it again) is a
+small control panel: a backlight slider, a battery gauge, a live chart of
+the accelerometer, a text box and a button for the keyboard and touch.
+
 IMU (`tab5.imu`, frozen Python): the BMI270 accelerometer and gyroscope.
 
 ```python

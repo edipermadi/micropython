@@ -105,3 +105,6 @@
 [submodule "lib/mm-halow-driver"]
 	path = lib/mm-halow-driver
 	url = https://github.com/micropython/mm-halow-driver.git
+[submodule "lib/lv_binding_micropython"]
+	path = lib/lv_binding_micropython
+	url = https://github.com/lvgl/lv_binding_micropython.git

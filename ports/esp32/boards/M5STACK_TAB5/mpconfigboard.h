@@ -50,3 +50,16 @@ void tab5_term_tx_strn(const char *str, size_t len);
 void tab5_display_after_exec(bool failed);
 #define MICROPY_BOARD_AFTER_PYTHON_EXEC(input_kind, exec_flags, ret_val, ret) \
     tab5_display_after_exec(*(ret) != PYEXEC_NORMAL_EXIT)
+
+#if MICROPY_TAB5_LVGL
+// LVGL keeps all its state in the MicroPython heap, through root pointers
+// that a soft reset doesn't clear: forget it then (the heap is about to be
+// emptied), so the next "import lvgl" starts LVGL afresh.
+void mp_lv_deinit_gc(void);
+#define MICROPY_PORT_DEINIT_FUNC mp_lv_deinit_gc()
+
+// lv_binding_micropython (at 032dda4) still calls the old name of
+// mp_obj_int_to_bytes(), whose arguments are now in another order.
+#define mp_obj_int_to_bytes_impl(obj, big_endian, len, buf) \
+    mp_obj_int_to_bytes(obj, len, buf, big_endian, false, false)
+#endif
