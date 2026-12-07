@@ -27,10 +27,11 @@
 // The tab5.display module: the screen as a framebuf.FrameBuffer.
 //
 // Scripts draw into a buffer of their own (RGB565, in PSRAM), the size of
-// the screen as tab5.rotation() turns it, eg 1280x720 in landscape. show()
-// copies it, or a part of it, to the panel's frame buffer through the PPA,
-// which turns it the right way round (the panel itself is 720x1280
-// portrait). The terminal stops drawing while the display is open.
+// the screen as tab5.rotation() turns it, eg 1280x720 in landscape, or a
+// half (third...) of that with open(scale=2). show() copies it, or a part
+// of it, to the panel's frame buffer through the PPA, which turns it the
+// right way round (the panel itself is 720x1280 portrait) and enlarges it
+// by scale. The terminal stops drawing while the display is open.
 //
 // The display closes by itself (the terminal comes back) when the program
 // that opened it ends with an exception, Ctrl-C included, so the traceback
@@ -62,6 +63,8 @@ static ppa_client_handle_t ppa;
 // from it may outlive a close() or a soft reset.
 static uint16_t *buf;
 static int rotation;            // that the buffer is drawn in
+static int scale = 1;           // each buffer pixel is scale x scale on the screen
+static int canvas_w, canvas_h;  // the buffer's size, in its pixels
 static volatile bool is_open;   // the terminal is paused for us
 
 static void check(esp_err_t err, const char *what) {
@@ -105,16 +108,29 @@ static void take_screen(void) {
     is_open = true;
 }
 
-// display.open(rotation=None) -> FrameBuffer: the screen, rotated as the
-// terminal is (or as rotation says, 0..3). Its contents are kept from the
-// last time; the screen shows the terminal until the first show().
-static mp_obj_t display_open(size_t n_args, const mp_obj_t *args) {
+// display.open(rotation=None, scale=1) -> FrameBuffer: the screen, rotated
+// as the terminal is (or as rotation says, 0..3), with each of its pixels
+// scale x scale on the screen (1..8): drawing a smaller buffer is faster.
+// Its contents are kept from the last time; the screen shows the terminal
+// until the first show().
+static mp_obj_t display_open(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_rotation, ARG_scale };
+    static const mp_arg_t allowed[] = {
+        { MP_QSTR_rotation, MP_ARG_OBJ, {.u_obj = mp_const_none} },
+        { MP_QSTR_scale, MP_ARG_INT, {.u_int = 1} },
+    };
+    mp_arg_val_t a[MP_ARRAY_SIZE(allowed)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed), allowed, a);
     int r = tab5_term_get_rotation();
-    if (n_args > 0 && args[0] != mp_const_none) {
-        r = mp_obj_get_int(args[0]);
+    if (a[ARG_rotation].u_obj != mp_const_none) {
+        r = mp_obj_get_int(a[ARG_rotation].u_obj);
         if (r < 0 || r > 3) {
             mp_raise_ValueError(MP_ERROR_TEXT("rotation must be 0..3"));
         }
+    }
+    int sc = a[ARG_scale].u_int;
+    if (sc < 1 || sc > 8) {
+        mp_raise_ValueError(MP_ERROR_TEXT("scale must be 1..8"));
     }
     if (tab5_term_framebuffer() == NULL) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("no display"));
@@ -130,21 +146,24 @@ static mp_obj_t display_open(size_t n_args, const mp_obj_t *args) {
         check(ppa_register_client(&cfg, &ppa), "PPA");
     }
     rotation = r;
+    scale = sc;
     int w, h;
     logical_size(r, &w, &h);
+    canvas_w = w / sc;
+    canvas_h = h / sc;
     // framebuf.FrameBuffer(bytearray over buf, w, h, framebuf.RGB565)
     mp_obj_t framebuf = mp_import_name(MP_QSTR_framebuf, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
     mp_obj_t fb_args[4] = {
-        mp_obj_new_bytearray_by_ref(FB_BYTES, buf),
-        MP_OBJ_NEW_SMALL_INT(w),
-        MP_OBJ_NEW_SMALL_INT(h),
+        mp_obj_new_bytearray_by_ref(canvas_w * canvas_h * 2, buf),
+        MP_OBJ_NEW_SMALL_INT(canvas_w),
+        MP_OBJ_NEW_SMALL_INT(canvas_h),
         mp_load_attr(framebuf, MP_QSTR_RGB565),
     };
     mp_obj_t fb = mp_call_function_n_kw(mp_load_attr(framebuf, MP_QSTR_FrameBuffer), 4, 0, fb_args);
     take_screen();
     return fb;
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_open_obj, 0, 1, display_open);
+static MP_DEFINE_CONST_FUN_OBJ_KW(display_open_obj, 0, display_open);
 
 // display.show(x=0, y=0, w=None, h=None): copy the buffer (or that part of
 // it) to the screen. Takes the screen back if Ctrl+L gave it away.
@@ -152,8 +171,8 @@ static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
     if (buf == NULL || ppa == NULL) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("display not open"));
     }
-    int lw, lh;
-    logical_size(rotation, &lw, &lh);
+    // In the buffer's pixels.
+    int lw = canvas_w, lh = canvas_h;
     int x = n_args > 0 ? mp_obj_get_int(args[0]) : 0;
     int y = n_args > 1 ? mp_obj_get_int(args[1]) : 0;
     int w = n_args > 2 && args[2] != mp_const_none ? mp_obj_get_int(args[2]) : lw - x;
@@ -178,28 +197,30 @@ static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
         return mp_const_none;
     }
     // Where the block lands on the panel, as the terminal draws it (see
-    // draw_cell in tab5_term.c), and the PPA's (counter-clockwise) angle.
+    // draw_cell in tab5_term.c), and the PPA's (counter-clockwise) angle;
+    // in screen pixels.
+    int sx = x * scale, sy = y * scale, sw = w * scale, sh = h * scale;
     int px, py;
     ppa_srm_rotation_angle_t angle;
     switch (rotation) {
         case 0:
-            px = x;
-            py = y;
+            px = sx;
+            py = sy;
             angle = PPA_SRM_ROTATION_ANGLE_0;
             break;
         case 1:
-            px = PANEL_W - y - h;
-            py = x;
+            px = PANEL_W - sy - sh;
+            py = sx;
             angle = PPA_SRM_ROTATION_ANGLE_270;
             break;
         case 2:
-            px = PANEL_W - x - w;
-            py = PANEL_H - y - h;
+            px = PANEL_W - sx - sw;
+            py = PANEL_H - sy - sh;
             angle = PPA_SRM_ROTATION_ANGLE_180;
             break;
         default:
-            px = y;
-            py = PANEL_H - x - w;
+            px = sy;
+            py = PANEL_H - sx - sw;
             angle = PPA_SRM_ROTATION_ANGLE_90;
             break;
     }
@@ -224,8 +245,8 @@ static mp_obj_t display_show(size_t n_args, const mp_obj_t *args) {
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
         .rotation_angle = angle,
-        .scale_x = 1.0f,
-        .scale_y = 1.0f,
+        .scale_x = (float)scale,
+        .scale_y = (float)scale,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
     // The PPA writes the buffer back from the cache itself.
@@ -244,16 +265,17 @@ static mp_obj_t display_close(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(display_close_obj, display_close);
 
-// display.size([rotation]) -> (width, height) of the buffer open() gives.
-static mp_obj_t display_size(size_t n_args, const mp_obj_t *args) {
-    int r = n_args > 0 && args[0] != mp_const_none ? mp_obj_get_int(args[0])
-        : is_open ? rotation : tab5_term_get_rotation();
-    int w, h;
-    logical_size(r & 3, &w, &h);
+// display.size() -> (width, height) of the buffer open() gave, or while
+// the display isn't open, of the screen as the terminal is turned.
+static mp_obj_t display_size(void) {
+    int w = canvas_w, h = canvas_h;
+    if (!is_open) {
+        logical_size(tab5_term_get_rotation(), &w, &h);
+    }
     mp_obj_t t[2] = { MP_OBJ_NEW_SMALL_INT(w), MP_OBJ_NEW_SMALL_INT(h) };
     return mp_obj_new_tuple(2, t);
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_size_obj, 0, 1, display_size);
+static MP_DEFINE_CONST_FUN_OBJ_0(display_size_obj, display_size);
 
 // display.is_open() -> whether the display has the screen.
 static mp_obj_t display_is_open(void) {

@@ -316,13 +316,19 @@ display.close()                  # the terminal comes back
 ```
 
 `open()` gives a FrameBuffer (RGB565) the size of the screen as
-`tab5.rotation()` turns it, or as `open(rotation)` says. Everything
+`tab5.rotation()` turns it, or as `open(rotation)` says. `open(scale=2)`
+gives one half the size (640x360 in landscape; 3 gives 426x240...) whose
+pixels `show()` makes 2x2 on the screen: four times less to draw, and
+`text()` comes out 16 pixels high. The enlarging is smooth, so sharp edges
+blend over a screen pixel. Everything
 `framebuf` has works on it: `fill`, `pixel`, `hline`, `vline`, `line`,
 `rect`, `ellipse`, `poly`, `text` (8x8 pixels), `scroll` and `blit`. It is
 drawn on in memory; `show()` copies it, or the rectangle
 `show(x, y, w, h)`, to the screen through the PPA, turned the right way, so
-a frame is never seen half drawn. A full screen takes about 45 ms (20 frames
-a second); a small part, well under a millisecond. `display.rgb(r, g, b)`
+a frame is never seen half drawn. A full screen takes about 45 ms (17 ms at
+scale 2, 12 ms at scale 3); a small part, well under a millisecond. Drawing
+is done by the CPU in PSRAM: clearing the whole full-size buffer takes about
+33 ms, so redraw only what changes, or use a scale. `display.rgb(r, g, b)`
 makes a colour, and `BLACK`, `WHITE`, `RED`, `GREEN`, `BLUE`, `YELLOW`,
 `CYAN` and `MAGENTA` are there. `tab5.touch()` gives points in the same
 coordinates (with the terminal's rotation).
@@ -342,6 +348,16 @@ pw, ph, px = jpeg.decode('/photo.jpg', width=400)
 fb.blit(framebuf.FrameBuffer(px, pw, ph, framebuf.RGB565), 20, 20)
 display.show()
 ```
+
+`examples/spectrum.py` (copy it to the card, then `import spectrum`;
+`spectrum.main()` runs it again) is a spectrum analyser and audio test that
+uses both: 64 bands from 50 Hz to 8 kHz, in dBFS, at 30 frames a second from
+the microphone, or 20 from test signals it plays on the speaker or
+headphones (a tone, a sweep, white noise). Keys: M, T, S, N for the mode,
+Left/Right for the tone's frequency, Up/Down its level, G/g microphone gain,
++/- volume, Q to quit; a tap on the screen goes to the next mode. The FFT
+(512 points, fixed point) is written with `@micropython.viper` and takes
+about 2.5 ms.
 
 IMU (`tab5.imu`, frozen Python): the BMI270 accelerometer and gyroscope.
 
