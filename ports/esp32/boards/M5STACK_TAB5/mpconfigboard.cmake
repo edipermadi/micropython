@@ -11,6 +11,7 @@ list(APPEND SDKCONFIG_DEFAULTS
 
 set(MICROPY_SOURCE_BOARD
     ${MICROPY_BOARD_DIR}/modtab5.c
+    ${MICROPY_BOARD_DIR}/tab5_help.c
     ${MICROPY_BOARD_DIR}/tab5_display.c
     ${MICROPY_BOARD_DIR}/tab5_kbd.c
     ${MICROPY_BOARD_DIR}/tab5_term.c

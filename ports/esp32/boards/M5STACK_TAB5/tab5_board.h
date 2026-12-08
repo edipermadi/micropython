@@ -97,6 +97,10 @@ int tab5_term_get_view(void);
 void tab5_term_scroll_by(int lines, bool pages);
 void tab5_term_view_live(void);
 int tab5_term_cell_height(void);
+// Python syntax colours for what is typed at the REPL prompt; kept over
+// restarts.
+void tab5_term_set_highlight(bool on);
+bool tab5_term_get_highlight(void);
 void tab5_touch_tick(void);
 
 // Colour emoji (tab5_emoji.c).

@@ -222,7 +222,23 @@ static struct {
     cell_t *sb;
     int sb_next, sb_count;
     int view;            // lines scrolled back, 0 for the live screen
+    // Python syntax colours for the REPL's input line (see highlight()):
+    // the row with its prompt, -1 for none; what the last committed line
+    // left open (a triple-quoted string) for a "... " line to carry on.
+    bool hl_enabled;
+    int hl_row;
+    uint8_t hl_carry;
+    // Output between ESC[?7700h and ESC[?7700l is coloured as Python too
+    // (help() uses it for its examples): the line so far starts at
+    // code_row, code_col (code_row -1: it scrolled off the screen).
+    bool code_on;
+    int code_row, code_col;
+    uint8_t code_carry;
 } term;
+
+static void highlight(void);
+static void highlight_commit(void);
+static void code_mode(bool on);
 
 // ---------------------------------------------------------------------------
 // Grid operations; the caller holds term.lock.
@@ -299,6 +315,12 @@ static void scroll_rows_up(int top, int bottom, int n) {
     cell_t *base = term.cells + top * term.cols;
     memmove(base, base + n * term.cols, (h - n) * term.cols * sizeof(cell_t));
     fill_cells((bottom + 1 - n) * term.cols, (bottom + 1) * term.cols);
+    if (term.hl_row >= top && term.hl_row <= bottom) {
+        term.hl_row = term.hl_row - n >= top ? term.hl_row - n : -1;
+    }
+    if (term.code_row >= top && term.code_row <= bottom) {
+        term.code_row = term.code_row - n >= top ? term.code_row - n : -1;
+    }
 }
 
 static void scroll_rows_down(int top, int bottom, int n) {
@@ -310,6 +332,12 @@ static void scroll_rows_down(int top, int bottom, int n) {
     cell_t *base = term.cells + top * term.cols;
     memmove(base + n * term.cols, base, (h - n) * term.cols * sizeof(cell_t));
     fill_cells(top * term.cols, (top + n) * term.cols);
+    if (term.hl_row >= top && term.hl_row <= bottom) {
+        term.hl_row = term.hl_row + n <= bottom ? term.hl_row + n : -1;
+    }
+    if (term.code_row >= top && term.code_row <= bottom) {
+        term.code_row = term.code_row + n <= bottom ? term.code_row + n : -1;
+    }
 }
 
 // Down a line, scrolling the scroll region when at its bottom.
@@ -348,6 +376,7 @@ static void alt_screen(bool on) {
         term.cy = term.alt_cy;
     }
     term.alt_active = on;
+    term.hl_row = -1;
     term.top = 0;
     term.bottom = term.rows - 1;
 }
@@ -555,6 +584,9 @@ static void reset_state(void) {
     term.utf8_left = 0;
     term.em_len = 0;
     term.state = ST_NORMAL;
+    term.hl_row = -1;
+    term.hl_carry = 0;
+    term.code_on = false;
     fill_cells(0, term.cols * term.rows);
 }
 
@@ -685,6 +717,8 @@ static void csi_dispatch(uint8_t c) {
                 term.cursor_visible = c == 'h';
             } else if (p0 == 47 || p0 == 1047 || p0 == 1049) {
                 alt_screen(c == 'h');
+            } else if (p0 == 7700) {
+                code_mode(c == 'h');
             }
         }
         return;
@@ -845,7 +879,12 @@ static void feed(uint8_t c) {
             } else if (c == '\r') {
                 term.cx = 0;
             } else if (c == '\n') {
+                highlight_commit();
                 line_feed();
+                if (term.code_on) {
+                    term.code_row = term.cy; // the next line starts here
+                    term.code_col = 0;
+                }
             } else if (c == '\b') {
                 if (term.cx >= term.cols) {
                     term.cx = term.cols - 1;
@@ -872,6 +911,9 @@ static void feed(uint8_t c) {
             break;
         case ST_ESC:
             term.state = ST_NORMAL;
+            if (c != '[' && c != '(' && c != ')') {
+                term.hl_row = -1; // the cursor may leave the input line
+            }
             if (c == '[') {
                 term.state = ST_CSI;
                 term.nparams = 0;
@@ -921,6 +963,11 @@ static void feed(uint8_t c) {
             } else if (c == '?') {
                 term.csi_private = true;
             } else if (c >= 0x40 && c <= 0x7e) {
+                // readline only moves along its line (C, D) and erases the
+                // rest of it (K); anything else ends the input line.
+                if (c != 'C' && c != 'D' && c != 'K' && c != 'm') {
+                    term.hl_row = -1;
+                }
                 csi_dispatch(c);
                 term.state = ST_NORMAL;
             } else if (c < 0x20 || c > 0x7e) {
@@ -929,6 +976,344 @@ static void feed(uint8_t c) {
             }
             break;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Python syntax colours for the REPL's input line. Only the grid is
+// recoloured, after output has been parsed: readline and the USB REPL see
+// nothing of it. The input line is the cursor's row if it starts with a
+// prompt (">>> ", "... ", or "=== " in paste mode), and the rows it has
+// wrapped onto since; a newline commits it, keeping its colours, and an
+// unfinished triple-quoted string carries on to a following "... " line.
+// The caller holds term.lock.
+
+#define HL_PROMPT_LEN   (4)
+#define HL_KEYWORD      (204) // pink
+#define HL_CONSTANT     (141) // purple: True, False, None and numbers
+#define HL_BUILTIN      (81)  // cyan
+#define HL_STRING       (186) // yellow
+#define HL_COMMENT      (245) // grey
+#define HL_DEFINED      (149) // green: the name after def or class
+#define HL_DECORATOR    (214) // orange
+#define HL_SETTING      "highlight"
+
+// What a line leaves open for the next one: nothing, ''' or """.
+enum { HL_OPEN_NONE, HL_OPEN_SINGLE, HL_OPEN_DOUBLE };
+
+static const char *const hl_keywords[] = {
+    "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from",
+    "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+    "pass", "raise", "return", "try", "while", "with", "yield", NULL,
+};
+
+static const char *const hl_builtins[] = {
+    "abs", "all", "any", "bin", "bool", "bytearray", "bytes", "callable",
+    "chr", "classmethod", "compile", "complex", "delattr", "dict", "dir",
+    "divmod", "enumerate", "eval", "exec", "filter", "float", "frozenset",
+    "getattr", "globals", "hasattr", "hash", "help", "hex", "id", "input",
+    "int", "isinstance", "issubclass", "iter", "len", "list", "locals", "map",
+    "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow",
+    "print", "property", "range", "repr", "reversed", "round", "self", "set",
+    "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super",
+    "tuple", "type", "zip", "__import__", "__name__", "__file__",
+    "ArithmeticError", "AssertionError", "AttributeError", "BaseException",
+    "EOFError", "Exception", "GeneratorExit", "ImportError", "IndexError",
+    "KeyError", "KeyboardInterrupt", "LookupError", "MemoryError", "NameError",
+    "NotImplementedError", "OSError", "OverflowError", "RuntimeError",
+    "StopIteration", "SyntaxError", "SystemExit", "TypeError", "UnicodeError",
+    "ValueError", "ZeroDivisionError", NULL,
+};
+
+// The input line's text, from just after the prompt to the end of the
+// cursor's row: cells hl_start.. of the grid, one character each. Anything
+// not ASCII (an emoji half, say) reads as 0x80, which counts as a letter.
+static int hl_start, hl_len;
+
+static uint8_t hl_char(int k) {
+    if (k < 0 || k >= hl_len) {
+        return 0;
+    }
+    cell_t c = term.cells[hl_start + k];
+    if (c & CELL_EMOJI) {
+        return 0x80;
+    }
+    uint16_t g = CELL_GLYPH(c);
+    return g < FONT_ASCII_COUNT ? (uint8_t)(g + FONT_ASCII_FIRST) : 0x80;
+}
+
+static void hl_paint(int from, int to, uint8_t fg) {
+    for (int k = from; k < to && k < hl_len; k++) {
+        cell_t *c = &term.cells[hl_start + k];
+        if (!(*c & CELL_EMOJI)) {
+            *c = (*c & ~CELL_COLOURS(0xff, 0)) | CELL_COLOURS(fg, 0);
+        }
+    }
+}
+
+static bool hl_is_word(uint8_t c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+}
+
+static bool hl_word_in(int from, int len, const char *const *list) {
+    for (; *list != NULL; list++) {
+        const char *w = *list;
+        if ((int)strlen(w) != len) {
+            continue;
+        }
+        int i = 0;
+        while (i < len && hl_char(from + i) == (uint8_t)w[i]) {
+            i++;
+        }
+        if (i == len) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The end of a string body from k, for quote q (three times if triple), past
+// its closing quote; *closed says whether it has one.
+static int hl_string_end(int k, uint8_t q, bool triple, bool *closed) {
+    while (k < hl_len) {
+        uint8_t c = hl_char(k);
+        if (c == '\\') {
+            k += 2;
+        } else if (c == q && (!triple || (hl_char(k + 1) == q && hl_char(k + 2) == q))) {
+            *closed = true;
+            return k + (triple ? 3 : 1);
+        } else {
+            k++;
+        }
+    }
+    *closed = false;
+    return hl_len;
+}
+
+// Does the cell at row, col start a REPL prompt?
+static bool hl_is_prompt(int row) {
+    const cell_t *c = term.cells + row * term.cols;
+    uint8_t p = CELL_GLYPH(c[0]) + FONT_ASCII_FIRST;
+    if (term.cols <= HL_PROMPT_LEN || (p != '>' && p != '.' && p != '=')) {
+        return false;
+    }
+    for (int i = 0; i < HL_PROMPT_LEN; i++) {
+        if ((c[i] & CELL_EMOJI) || CELL_GLYPH(c[i]) + FONT_ASCII_FIRST != (i < 3 ? p : ' ')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Colour the input line; returns what it leaves open for the next line.
+static uint8_t hl_colour(uint8_t open) {
+    int k = 0;
+    if (open != HL_OPEN_NONE) {
+        // Inside a triple-quoted string from the line before.
+        bool closed;
+        k = hl_string_end(0, open == HL_OPEN_SINGLE ? '\'' : '"', true, &closed);
+        hl_paint(0, k, HL_STRING);
+        if (!closed) {
+            return open;
+        }
+        open = HL_OPEN_NONE;
+    }
+    bool line_start = k == 0; // only blanks so far: a decorator may follow
+    bool after_def = false;   // the next word is a name being defined
+    while (k < hl_len) {
+        uint8_t c = hl_char(k);
+        int from = k;
+        if (c == ' ') {
+            hl_paint(k, k + 1, DEFAULT_FG);
+            k++;
+            continue;
+        }
+        if (c == '#') {
+            hl_paint(k, hl_len, HL_COMMENT);
+            break;
+        }
+        int word_end = k;
+        while (word_end < hl_len && hl_is_word(hl_char(word_end))) {
+            word_end++;
+        }
+        uint8_t q = hl_char(word_end);
+        int prefix = word_end - k;
+        if ((q == '\'' || q == '"') && prefix <= 2) {
+            // A string prefix: r, b, f, u, rb, br, fr, rf in either case.
+            bool ok = true;
+            for (int i = k; i < word_end; i++) {
+                uint8_t p = hl_char(i) | 0x20;
+                ok = ok && (p == 'r' || p == 'b' || p == 'f' || p == 'u');
+            }
+            if (ok) {
+                bool triple = hl_char(word_end + 1) == q && hl_char(word_end + 2) == q;
+                bool closed;
+                k = hl_string_end(word_end + (triple ? 3 : 1), q, triple, &closed);
+                hl_paint(from, k, HL_STRING);
+                if (triple && !closed) {
+                    open = q == '\'' ? HL_OPEN_SINGLE : HL_OPEN_DOUBLE;
+                }
+                line_start = after_def = false;
+                continue;
+            }
+        }
+        if ((c >= '0' && c <= '9') || (c == '.' && hl_char(k + 1) >= '0' && hl_char(k + 1) <= '9')) {
+            // A number, with any exponent sign and suffixes taken along.
+            bool hex = c == '0' && (hl_char(k + 1) | 0x20) == 'x';
+            k++;
+            for (;;) {
+                uint8_t d = hl_char(k);
+                uint8_t prev = hl_char(k - 1) | 0x20;
+                if (hl_is_word(d) || d == '.' || ((d == '+' || d == '-') && prev == 'e' && !hex)) {
+                    k++;
+                } else {
+                    break;
+                }
+            }
+            hl_paint(from, k, HL_CONSTANT);
+            line_start = after_def = false;
+            continue;
+        }
+        if (prefix > 0) {
+            uint8_t fg = DEFAULT_FG;
+            bool was_def = after_def;
+            after_def = false;
+            if (was_def) {
+                fg = HL_DEFINED;
+            } else if (hl_word_in(k, prefix, (const char *const[]) { "True", "False", "None", NULL })) {
+                fg = HL_CONSTANT;
+            } else if (hl_word_in(k, prefix, hl_keywords)) {
+                fg = HL_KEYWORD;
+                after_def = hl_word_in(k, prefix, (const char *const[]) { "def", "class", NULL });
+            } else if (hl_char(k - 1) != '.' && hl_word_in(k, prefix, hl_builtins)) {
+                fg = HL_BUILTIN; // not as an attribute, eg x.print
+            }
+            hl_paint(k, word_end, fg);
+            k = word_end;
+            line_start = false;
+            continue;
+        }
+        if (c == '@' && line_start) {
+            // A decorator: the @ and the dotted name after it.
+            k++;
+            while (k < hl_len && (hl_is_word(hl_char(k)) || hl_char(k) == '.')) {
+                k++;
+            }
+            hl_paint(from, k, HL_DECORATOR);
+            line_start = false;
+            continue;
+        }
+        hl_paint(k, k + 1, DEFAULT_FG);
+        k++;
+        line_start = after_def = false;
+    }
+    return open;
+}
+
+// Find the input line (setting hl_start, hl_len); false if there is none.
+static bool hl_find(void) {
+    if (term.alt_active || term.cy < 0 || term.cy >= term.rows) {
+        term.hl_row = -1;
+        return false;
+    }
+    if (hl_is_prompt(term.cy)) {
+        term.hl_row = term.cy;
+    } else if (term.hl_row > term.cy) {
+        term.hl_row = -1;
+    }
+    if (term.hl_row < 0) {
+        return false;
+    }
+    hl_start = term.hl_row * term.cols + HL_PROMPT_LEN;
+    hl_len = (term.cy + 1) * term.cols - hl_start;
+    return true;
+}
+
+// What the input line starts inside: a ">>> " line starts afresh.
+static uint8_t hl_open_before(void) {
+    uint8_t p = CELL_GLYPH(term.cells[term.hl_row * term.cols]) + FONT_ASCII_FIRST;
+    return p == '>' ? HL_OPEN_NONE : term.hl_carry;
+}
+
+// Colour the code line so far, which ends at the cell before end (a cell
+// index), or at the end of the cursor's row if end is -1.
+static void code_colour(int end) {
+    if (!term.hl_enabled || term.code_row < 0 || term.code_row > term.cy || term.alt_active) {
+        return;
+    }
+    hl_start = term.code_row * term.cols + term.code_col;
+    hl_len = (end < 0 ? (term.cy + 1) * term.cols : end) - hl_start;
+    if (hl_len > 0) {
+        uint8_t open = hl_colour(term.code_carry);
+        if (end < 0) {
+            term.code_carry = open;
+        }
+    }
+}
+
+// The cell just after the cursor: where code written so far ends.
+static int cursor_end(void) {
+    return term.cy * term.cols + (term.cx < term.cols ? term.cx : term.cols);
+}
+
+static void code_mode(bool on) {
+    if (on && !term.code_on) {
+        term.code_row = term.cy;
+        term.code_col = term.cx < term.cols ? term.cx : term.cols - 1;
+        term.code_carry = HL_OPEN_NONE;
+    } else if (!on && term.code_on) {
+        code_colour(cursor_end());
+    }
+    term.code_on = on;
+}
+
+// After output: colour the input line as it now stands.
+static void highlight(void) {
+    if (term.code_on) {
+        if (term.hl_enabled && hl_find()) {
+            // Back at the REPL prompt: whatever turned code colours on
+            // didn't turn them off.
+            term.code_on = false;
+        } else {
+            code_colour(cursor_end());
+            return;
+        }
+    }
+    if (term.hl_enabled && hl_find()) {
+        hl_colour(hl_open_before());
+    }
+}
+
+// A newline: the input line (or a line of code output) is done, and keeps
+// its colours.
+static void highlight_commit(void) {
+    if (term.code_on) {
+        code_colour(-1);
+    } else if (term.hl_enabled && term.hl_row >= 0 && hl_find()) {
+        term.hl_carry = hl_colour(hl_open_before());
+    }
+    term.hl_row = -1;
+}
+
+void tab5_term_set_highlight(bool on) {
+    if (term.lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(term.lock, portMAX_DELAY);
+    if (!on && term.hl_enabled && hl_find()) {
+        hl_paint(0, hl_len, DEFAULT_FG); // what is being typed goes plain
+    }
+    term.hl_enabled = on;
+    highlight();
+    term.generation++;
+    xSemaphoreGive(term.lock);
+    if (tab5_setting_get(HL_SETTING, 1) != on) {
+        tab5_setting_set(HL_SETTING, on); // kept over restarts
+    }
+}
+
+bool tab5_term_get_highlight(void) {
+    return term.hl_enabled;
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,6 +1661,7 @@ esp_err_t tab5_term_init(uint16_t *fb) {
     term.generation = 1;
     int blank_s = tab5_setting_get(BLANK_SETTING, BLANK_S_DEFAULT);
     term.blank_s = blank_s < 0 ? BLANK_S_DEFAULT : blank_s;
+    term.hl_enabled = tab5_setting_get(HL_SETTING, 1) != 0;
     term.enabled = true;
     // Below the MicroPython task's priority would starve the display while
     // Python runs a busy loop, so run just above it; it sleeps between frames.
@@ -1353,6 +1739,7 @@ void tab5_term_tx_strn(const char *str, size_t len) {
     for (size_t i = 0; i < len; i++) {
         feed((uint8_t)str[i]);
     }
+    highlight();
     term.generation++;
     xSemaphoreGive(term.lock);
 }
@@ -1378,6 +1765,7 @@ void tab5_term_clear_keep_line(void) {
         memcpy(term.cells, term.cells + term.cy * term.cols, term.cols * sizeof(cell_t));
         term.cy = 0;
     }
+    term.hl_row = -1; // found again from the prompt on the next output
     fill_cells(term.cols, term.cols * term.rows);
     term.generation++;
     xSemaphoreGive(term.lock);
@@ -1547,6 +1935,7 @@ int tab5_term_set_font(int px) {
         term.saved_cy = term.saved_cy >= term.rows ? term.rows - 1 : term.saved_cy;
         term.top = 0;
         term.bottom = term.rows - 1;
+        term.hl_row = -1;
         term.generation++;
     }
     xSemaphoreGive(term.lock);

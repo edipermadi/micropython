@@ -124,7 +124,10 @@ static void mp_help_print_modules(void) {
         mp_print_str(MP_PYTHON_PRINTER, "\n");
     }
 
-    #if MICROPY_ENABLE_EXTERNAL_IMPORT
+    #if defined(MICROPY_PY_BUILTINS_HELP_MODULES_EXTRA)
+    // A port or board can list the modules on its filesystems itself.
+    MICROPY_PY_BUILTINS_HELP_MODULES_EXTRA();
+    #elif MICROPY_ENABLE_EXTERNAL_IMPORT
     // let the user know there may be other modules available from the filesystem
     mp_print_str(MP_PYTHON_PRINTER, "Plus any modules on the filesystem\n");
     #endif

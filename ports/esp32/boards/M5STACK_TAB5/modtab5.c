@@ -107,6 +107,25 @@ static mp_obj_t tab5_scroll(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_scroll_obj, 0, 1, tab5_scroll);
 
+// help('modules'), after the built-in and frozen modules: those that can be
+// imported from the filesystems on sys.path (see tab5/_help.py).
+void tab5_help_modules(void) {
+    // A non-empty fromlist makes it return tab5._help, not its package.
+    mp_obj_t m = mp_import_name(qstr_from_str("tab5._help"), mp_const_true, MP_OBJ_NEW_SMALL_INT(0));
+    mp_call_function_0(mp_load_attr(m, MP_QSTR_modules));
+}
+
+// tab5.highlight([on]): get, or set whether what is typed at the REPL prompt
+// is shown in Python syntax colours (kept over restarts).
+static mp_obj_t tab5_highlight(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return mp_obj_new_bool(tab5_term_get_highlight());
+    }
+    tab5_term_set_highlight(mp_obj_is_true(args[0]));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tab5_highlight_obj, 0, 1, tab5_highlight);
+
 // tab5.blank_after([seconds]): get, or set how long the screen stays on with
 // no output and no keys pressed. 0 keeps it on.
 static mp_obj_t tab5_blank_after(size_t n_args, const mp_obj_t *args) {
@@ -258,6 +277,7 @@ static const mp_rom_map_elem_t tab5_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rotation), MP_ROM_PTR(&tab5_rotation_obj) },
     { MP_ROM_QSTR(MP_QSTR_size), MP_ROM_PTR(&tab5_size_obj) },
     { MP_ROM_QSTR(MP_QSTR_blank_after), MP_ROM_PTR(&tab5_blank_after_obj) },
+    { MP_ROM_QSTR(MP_QSTR_highlight), MP_ROM_PTR(&tab5_highlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_status), MP_ROM_PTR(&tab5_status_obj) },
     { MP_ROM_QSTR(MP_QSTR_brightness), MP_ROM_PTR(&tab5_brightness_obj) },
     { MP_ROM_QSTR(MP_QSTR_touch), MP_ROM_PTR(&tab5_touch_obj) },

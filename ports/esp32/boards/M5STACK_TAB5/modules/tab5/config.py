@@ -31,6 +31,7 @@ Commands (with no value, a setting shows what it is):
   font [20|24|28|32|40]      text size, px
   rotation [0-3]             0/2 portrait, 1/3 landscape (clears the screen)
   blank [seconds]            screen off after this long idle (0: never)
+  highlight [on|off]         Python syntax colours at the REPL prompt
   timezone [name]            eg Asia/Singapore; "timezone list Asia/"
   wifi                       the network saved, and the connection
   wifi scan                  networks in range
@@ -327,6 +328,7 @@ def settings():
         "font": _tab5.font_size(),
         "rotation": _tab5.rotation(),
         "blank": _tab5.blank_after(),
+        "highlight": _tab5.highlight(),
         "timezone": _tab5.timezone(),
         "wifi": wifi(),
         "ntp": ntp_state,
@@ -342,6 +344,7 @@ def show():
     print("font        %d px (%dx%d characters)" % (_tab5.font_size(), cols, rows))
     print("rotation    %d (%s)" % (_tab5.rotation(), ("portrait", "landscape")[_tab5.rotation() & 1]))
     print("blank       %s" % ("%d s" % blank if blank else "never"))
+    print("highlight   %s" % ("on" if _tab5.highlight() else "off"))
     print("timezone    %s" % _tab5.timezone())
     print("wifi        %s" % _wifi_state())
     print("time        %s (%s)" % (_clock_text(), _ntp_text()))
@@ -453,6 +456,13 @@ def run(line):
             _tab5.blank_after(_int(args[0], 0, 2000000, "blank"))
         blank = _tab5.blank_after()
         print("blank %s" % ("%d s" % blank if blank else "never"))
+    elif cmd == "highlight":
+        if args:
+            v = args[0].lower()
+            if v not in ("on", "off", "1", "0"):
+                raise ValueError("highlight must be on or off")
+            _tab5.highlight(v in ("on", "1"))
+        print("highlight %s" % ("on" if _tab5.highlight() else "off"))
     elif cmd == "timezone":
         if args:
             _tab5.timezone(args[0])

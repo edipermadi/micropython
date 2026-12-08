@@ -90,6 +90,10 @@ def _blank(d):
     _tab5.blank_after(_step(BLANK_STEPS, _tab5.blank_after(), d))
 
 
+def _highlight(d):
+    _tab5.highlight(not _tab5.highlight())
+
+
 def _font_text():
     cols, rows = _tab5.size()
     return "%d px  (%dx%d)" % (_tab5.font_size(), cols, rows)
@@ -124,6 +128,7 @@ ITEMS = (
     ("Font size", _font_text, _font, None),
     ("Rotation", _rotation_text, _rotation, None),
     ("Screen off", lambda: "after " + _blank_text(_tab5.blank_after()) if _tab5.blank_after() else "never", _blank, None),
+    ("Syntax", lambda: "colours " + ("on" if _tab5.highlight() else "off"), _highlight, None),
     ("Time zone", lambda: _tab5.timezone(), None, lambda scr: _timezone(scr)),
     ("Wi-Fi", _wifi_text, None, lambda scr: _wifi(scr)),
     ("Clock", lambda: config._clock_text() + "  " + config._ntp_text(), None, lambda scr: _sync(scr)),

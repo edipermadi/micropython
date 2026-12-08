@@ -44,6 +44,15 @@ void tab5_term_tx_strn(const char *str, size_t len);
 #define MICROPY_BOARD_STARTUP               tab5_board_startup
 #define MICROPY_BOARD_STDOUT_TX_STRN        tab5_term_tx_strn
 
+// help(): esp32's text, with its examples in Python syntax colours on the
+// display (tab5_help.c).
+extern const char tab5_help_text[];
+#define MICROPY_PY_BUILTINS_HELP_TEXT       tab5_help_text
+
+// help('modules') also lists the modules on the microSD card (tab5._help).
+void tab5_help_modules(void);
+#define MICROPY_PY_BUILTINS_HELP_MODULES_EXTRA tab5_help_modules
+
 // tab5.display gives the screen back to the terminal when the code that had
 // it ends with an exception (Ctrl-C included), so the traceback is seen.
 #include <stdbool.h>
